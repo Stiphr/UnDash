@@ -5881,7 +5881,7 @@
           if (!v.current) { msg.style.color = 'var(--bad)'; txt(msg, 'Enter the current password first.'); return; }
           confirmBox('Go without a password?', 'Anyone who can open this address will be able to see and control your containers and VMs, without signing in. You can set a password again here, with the setup code from the container log.', 'Remove password', true)
             .then(function (y) { if (y) api('password_remove', { current: v.current, confirm: 'yes' }).then(function (j) { done(j, 'Password removed'); }); });
-        }, 'danger', 'trash') : null), msg);
+        }, 'danger', 'trash') : null)); box.appendChild(msg);
     }
     api('auth_status').then(function (j) { if (j.error) { clear(box).appendChild(h('div', { class: 'banner bad' }, j.error)); return; } paint(j.kind); });
   }

@@ -8,6 +8,7 @@
 - Saved keys stay where they were saved for in more cases: when a key is written inside an address, a header or an option, when a shared address changes, and for ntfy and Gotify tokens. qBittorrent and Nginx Proxy Manager logins are dropped when the address or login changes
 - Importing a config.yaml, .env or Homepage file cannot send your saved keys to an address in that file. Apps at a new address are listed under Shared values with an empty key to fill in
 - Custom CSS with Windows line breaks can no longer change other settings
+- Settings > Server connection: a wrong code or password now says so, instead of doing nothing
 ###1.0.0
 - Polish: icon buttons in the top bar and on cards show a focus ring when you move with the keyboard, alerts and messages use a tinted border instead of a thick stripe, selected text and the text cursor use your accent colour, and the Memory tile reads "34.5 / 62.5 GiB free" so it fits on a phone
 - Requests: a title Seerr cannot look up (it answers HTTP 500 for one TMDB no longer has) no longer empties the whole list. It shows as Unknown movie with its TMDB number
