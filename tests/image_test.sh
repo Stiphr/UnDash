@@ -33,7 +33,8 @@ foreach (['999999999999', '9223372036854775807', '34359738368', '13000000'] as $
 t('a huge Content-Length is refused', array_keys($codes) === [413], json_encode($codes));
 $r = raw("POST /login HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n" . str_repeat("100000\r\n" . str_repeat('a', 1048576) . "\r\n", 13) . "0\r\n\r\n");
 t('so is a body that says nothing about its size', code($r) === 413 || $r === '', substr($r, 0, 60));
-t('it still answers after that', strpos(raw("GET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"), "\r\n\r\nok") !== false);
+$r = raw("GET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+t('it still answers after that', code($r) === 200 && preg_match('/^ok\r?$/m', $r) === 1, $r);      // the body may come in chunks
 // slow clients do not hold the PHP workers
 $open = []; for ($i = 0; $i < 40; $i++) { $s = stream_socket_client('tcp://127.0.0.1:9099'); fwrite($s, "POST /login HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 1000\r\n\r\na"); $open[] = $s; }
 $t0 = microtime(true); $r = raw("GET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
