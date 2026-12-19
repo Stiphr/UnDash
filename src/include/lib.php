@@ -94,6 +94,9 @@ function und_bin($name) {
  * Start a long command in the background; its output goes to $log. A "<log>.done" file holding the exit code
  * is written when it finishes, so the UI can tell running from finished.
  */
+/** The command line PHP: under PHP-FPM, PHP_BINARY is the web server's own program. */
+function und_php() { return PHP_SAPI === 'fpm-fcgi' ? PHP_BINDIR . '/php' : (PHP_BINARY ?: 'php'); }
+
 function und_spawn(array $argv, $log) {
   if (isset($GLOBALS['UND_SPAWN_MOCK'])) { call_user_func($GLOBALS['UND_SPAWN_MOCK'], $argv, $log); return true; }
   foreach (['.done', '.pid', '.recorded'] as $x) @unlink($log . $x);

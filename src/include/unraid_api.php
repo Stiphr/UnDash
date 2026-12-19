@@ -29,6 +29,65 @@ function und_api_conf() {
           'from_env' => ['url' => (bool)getenv($pre . '_API_URL'), 'key' => (bool)getenv($pre . '_API_KEY'), 'type' => $env]];
 }
 
+/* ---------- is this still the same server? ----------
+ *
+ * The API key can control every container and VM, so it goes only to a server that proves who it is. A certificate a public
+ * authority vouches for is checked the normal way. Most servers on a LAN have one they signed themselves: the first connection
+ * remembers its key (the way SSH does), and from then on only a server holding that key is sent the API key.
+ * UNDASH_TLS_VERIFY=1 accepts nothing but publicly trusted certificates.
+ */
+const UND_CERT_CHANGED = 'The server\'s certificate is not the one UnDash knows, so the API key was not sent. If you renewed or replaced it, open Settings > Server connection, press Test connection and trust the new one. If not, something else may be answering at this address.';
+function und_api_cert_file() { return und_data_dir() . '/server-cert.json'; }
+function und_api_cert_forget() { @unlink(und_api_cert_file()); }
+
+/** The public key of a connection's certificate, written the way curl wants it. */
+function und_tls_pin($s) {
+  $c = stream_context_get_params($s)['options']['ssl']['peer_certificate'] ?? null;
+  $k = $c ? openssl_pkey_get_public($c) : false;
+  $pem = $k ? (string)(openssl_pkey_get_details($k)['key'] ?? '') : '';
+  $der = base64_decode(preg_replace('/-----[^-]+-----|\s+/', '', $pem));
+  return $der === '' || $der === false ? '' : 'sha256//' . base64_encode(hash('sha256', $der, true));
+}
+function und_tls_connect($host, $port, $verify, $timeout, &$err = null) {
+  $ctx = stream_context_create(['ssl' => ['verify_peer' => $verify, 'verify_peer_name' => $verify, 'peer_name' => trim($host, '[]'), 'capture_peer_cert' => true]]);
+  $s = @stream_socket_client('ssl://' . $host . ':' . $port, $en, $err, $timeout, STREAM_CLIENT_CONNECT, $ctx);
+  return $s ?: null;
+}
+
+/** How to recognise the server at this https:// address: ['verify' => true], ['pin' => key] or ['error' => message]. [] when there is nothing to check. */
+function und_api_trust($url, $timeout = 4) {
+  $u = parse_url($url);
+  if (strtolower((string)($u['scheme'] ?? '')) !== 'https' || empty($u['host'])) return [];
+  if (und_tls_verify()) return ['verify' => true];
+  $port = (int)($u['port'] ?? 443); $at = strtolower($u['host']) . ':' . $port;
+  $k = und_read_json(und_api_cert_file(), null);
+  if (!is_array($k) || ($k['server'] ?? '') !== $at) {
+    $k = ['server' => $at, 'pin' => ''];
+    if ($s = und_tls_connect($u['host'], $port, true, $timeout)) fclose($s);
+    elseif ($s = und_tls_connect($u['host'], $port, false, $timeout, $err)) {
+      $k['pin'] = und_tls_pin($s); fclose($s);
+      if ($k['pin'] === '') return ['error' => 'The server\'s certificate could not be read, so the API key was not sent.'];
+    } else return ['error' => 'Cannot reach the server at ' . und_redact($url) . '.'];
+    if (!und_write_json(und_api_cert_file(), $k, true)) return ['error' => 'The server\'s certificate could not be remembered. Check that ' . und_store_dir() . ' is writable.'];
+  }
+  return $k['pin'] === '' ? ['verify' => true] : ['pin' => (string)$k['pin']];
+}
+
+/** An open TLS connection to the server, checked before anything is written to it, or ['error' => message, 'cert' => bool]. */
+function und_api_tls_open($url, $timeout) {
+  $t = und_api_trust($url);
+  if (isset($t['error'])) return $t;
+  $u = parse_url($url); $strict = !empty($t['verify']); $port = (int)($u['port'] ?? 443);
+  $s = und_tls_connect($u['host'], $port, $strict, $timeout, $err);
+  if (!$s) {
+    // refused because of the certificate, or not there at all?
+    if ($strict && ($x = und_tls_connect($u['host'], $port, false, $timeout))) { fclose($x); return ['error' => UND_CERT_CHANGED, 'cert' => true]; }
+    return ['error' => 'Cannot reach the server at ' . und_redact($url) . ': ' . und_redact((string)$err)];
+  }
+  if (!$strict && !hash_equals($t['pin'], und_tls_pin($s))) { fclose($s); return ['error' => UND_CERT_CHANGED, 'cert' => true]; }
+  return ['s' => $s];
+}
+
 /** Without an address and a key there is no Unraid to ask: no containers, VMs or array, so the page does not offer them. */
 function und_api_ready() { $c = und_api_conf(); return $c['url'] !== '' && $c['key'] !== ''; }
 
@@ -75,8 +134,11 @@ function und_gql($query, array $vars = [], $timeout = 10) {
   $c = und_api_conf();
   if ($c['url'] === '' || $c['key'] === '') return ['error' => 'The Unraid API is not configured (Settings > Server connection).', 'auth' => true];
   if (!preg_match('#^https?://#i', $c['url'])) return ['error' => 'The Unraid API address must start with http:// or https://.'];
-  $r = und_http('POST', $c['url'], ['body' => json_encode(['query' => $query, 'variables' => (object)$vars]), 'timeout' => $timeout,
+  $t = isset($GLOBALS['UND_HTTP_MOCK']) ? [] : und_api_trust($c['url']);
+  if (isset($t['error'])) return ['error' => $t['error']];
+  $r = und_http('POST', $c['url'], $t + ['body' => json_encode(['query' => $query, 'variables' => (object)$vars]), 'timeout' => $timeout,
     'headers' => ['Content-Type' => 'application/json', 'Accept' => 'application/json', 'x-api-key' => $c['key']]]);
+  if (!empty($r['cert'])) return ['error' => UND_CERT_CHANGED, 'cert' => true, 'auth' => true];
   if ($r['err'] !== '') return ['error' => 'Cannot reach the Unraid API at ' . und_redact($c['url']) . ': ' . und_redact($r['err'], [$c['key']])];
   if ($r['code'] === 401 || $r['code'] === 403) return ['error' => 'The Unraid API refused the API key (HTTP ' . $r['code'] . ').', 'auth' => true];
   if (!is_array($r['json'])) return ['error' => 'The Unraid API answered with HTTP ' . $r['code'] . ' and no JSON (is the address right?).'];
@@ -98,7 +160,7 @@ function und_gql($query, array $vars = [], $timeout = 10) {
 function und_api_test() {
   if (und_is_truenas()) return und_tn_test();
   $r = und_gql('query { info { versions { core { unraid api } } os { hostname } } }', [], 8);
-  if (isset($r['error'])) return ['ok' => false, 'error' => $r['error']];
+  if (isset($r['error'])) return ['ok' => false, 'error' => $r['error'], 'cert' => !empty($r['cert'])];
   $v = $r['data']['info']['versions']['core'] ?? [];
   $out = ['ok' => true, 'unraid' => (string)($v['unraid'] ?? ''), 'api' => (string)($v['api'] ?? ''), 'hostname' => (string)($r['data']['info']['os']['hostname'] ?? ''), 'access' => []];
   foreach (['array' => 'query { array { state } }', 'docker' => 'query { docker { containers { id } } }', 'vms' => 'query { vms { domains { id } } }', 'metrics' => 'query { metrics { cpu { percentTotal } } }', 'ups' => 'query { upsDevices { id } }'] as $k => $q) {
@@ -416,8 +478,7 @@ function und_api_stats_read() {
   $c = und_api_conf(); $u = parse_url($c['url']);
   if ($c['key'] === '' || empty($u['host'])) return null;
   $tls = ($u['scheme'] ?? '') === 'https'; $port = (int)($u['port'] ?? ($tls ? 443 : 80)); $end = microtime(true) + UND_STATS_READ;
-  $ctx = stream_context_create(['ssl' => ['verify_peer' => und_tls_verify(), 'verify_peer_name' => und_tls_verify(), 'peer_name' => $u['host']]]);
-  $s = @stream_socket_client(($tls ? 'ssl://' : 'tcp://') . $u['host'] . ':' . $port, $en, $es, 4, STREAM_CLIENT_CONNECT, $ctx);
+  $s = $tls ? (und_api_tls_open($c['url'], 4)['s'] ?? null) : @stream_socket_client('tcp://' . $u['host'] . ':' . $port, $en, $es, 4);
   if (!$s) return null;
   stream_set_timeout($s, 5);      // the API can take seconds to answer the upgrade while it is busy
   fwrite($s, 'GET ' . ($u['path'] ?? '/graphql') . " HTTP/1.1\r\nHost: " . $u['host'] . ':' . $port . "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: " . base64_encode(random_bytes(16))
@@ -501,7 +562,7 @@ function und_api_docker_action($name, $op) {
     // updateContainer pulls and recreates; it can take minutes, so it runs in the background like the plugin's update_container
     $log = und_tmp('docker-update-' . $name . '.log');
     if (und_job($log)['state'] === 'running') { und_unlock($lock); return ['error' => 'An update of ' . $name . ' is already running.']; }
-    und_spawn([PHP_BINARY ?: 'php', '-d', 'auto_prepend_file=', UND_ROOT . '/scripts/apiop.php', 'update', $c['id']], $log);
+    und_spawn([und_php(), '-d', 'auto_prepend_file=', UND_ROOT . '/scripts/apiop.php', 'update', $c['id']], $log);
     und_unlock($lock);
     und_history_add('docker', $name, 'update', true, 'started');
     return ['ok' => true, 'job' => 'running'];

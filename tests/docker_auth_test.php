@@ -44,7 +44,7 @@ $r = req('POST', '/setup', ['pre' => 'forged', 'skip' => '1']);
 t('skipping needs the page\'s own form token', $r['code'] === 200 && strpos($r['body'], 'The form expired') !== false && und_auth_kind() === 'none');
 $r = req('GET', '/setup'); $p = pre($r['body']);
 $r = req('POST', '/setup', ['pre' => $p, 'skip' => '1']);
-t('skipping signs in without a code or password', $r['code'] === 303 && $r['loc'] === '/' && und_auth_kind() === 'open' && !is_file(und_setup_file()));
+t('skipping signs in without a code or password', $r['code'] === 303 && $r['loc'] === '/' && und_auth_kind() === 'open' && trim((string)@file_get_contents(und_setup_file())) === $code);
 $r = req('GET', '/');
 t('the dashboard opens', $r['code'] === 200 && strpos($r['body'], 'app.js') !== false);
 t('boot reports that there is no password', (apicall('boot')['j']['auth'] ?? '') === 'open');
@@ -64,10 +64,12 @@ $JAR = $mine;
 t('/setup and /login lead to the dashboard once signed in', req('GET', '/setup')['loc'] === '/' && req('GET', '/login')['loc'] === '/');
 
 // add a password later from Settings
-t('a short password is refused', apicall('password_set', ['password' => 'short', 'password2' => 'short'])['code'] === 400 && und_auth_kind() === 'open');
-t('mismatched passwords are refused', apicall('password_set', ['password' => 'a long password 1', 'password2' => 'a long password 2'])['code'] === 400);
+t('a short password is refused', apicall('password_set', ['code' => $code, 'password' => 'short', 'password2' => 'short'])['code'] === 400 && und_auth_kind() === 'open');
+t('mismatched passwords are refused', apicall('password_set', ['code' => $code, 'password' => 'a long password 1', 'password2' => 'a long password 2'])['code'] === 400);
 $r = apicall('password_set', ['password' => 'correct horse battery', 'password2' => 'correct horse battery']);
-t('a password can be added without the setup code', $r['code'] === 200 && $r['j']['kind'] === 'file' && und_password_ok('correct horse battery'));
+t('a visitor cannot lock the owner out: the first password needs the setup code', $r['code'] === 403 && und_auth_kind() === 'open' && apicall('password_set', ['code' => 'AAAA-BBBB-CCCC', 'password' => 'correct horse battery', 'password2' => 'correct horse battery'])['code'] === 403 && und_auth_kind() === 'open');
+$r = apicall('password_set', ['code' => strtolower($code), 'password' => 'correct horse battery', 'password2' => 'correct horse battery']);
+t('a password can be added with the setup code', $r['code'] === 200 && $r['j']['kind'] === 'file' && und_password_ok('correct horse battery'));
 t('this browser stays signed in', req('GET', '/')['code'] === 200);
 t('with a password any host name may ask (it still has to sign in)', (function () use ($mine) { global $JAR; $JAR = []; $c = req('GET', '/', null, ['Host: undash.example.org'])['code']; $JAR = $mine; return $c === 303; })());
 t('with a password the .env can be downloaded', apicall('export', ['kind' => 'env'])['code'] === 200);
@@ -81,7 +83,8 @@ t('changing needs the current password', apicall('password_set', ['current' => '
 t('changing with it works', apicall('password_set', ['current' => 'correct horse battery', 'password' => 'another long one', 'password2' => 'another long one'])['code'] === 200 && und_password_ok('another long one'));
 t('removing needs confirmation', apicall('password_remove', ['current' => 'another long one'])['code'] === 400 && und_auth_kind() === 'file');
 t('removing with the current password and confirmation goes back to no password', apicall('password_remove', ['current' => 'another long one', 'confirm' => 'yes'])['j']['kind'] === 'open');
-t('wrong current passwords are throttled', (function () { apicall('password_set', ['password' => 'third long password', 'password2' => 'third long password']);
+t('a new setup code is ready for the next password', ($code2 = trim((string)@file_get_contents(und_setup_file()))) !== '' && $code2 !== $code);
+t('wrong current passwords are throttled', (function () use ($code2) { apicall('password_set', ['code' => $code2, 'password' => 'third long password', 'password2' => 'third long password']);
   for ($i = 0; $i < 5; $i++) apicall('password_remove', ['current' => 'wrong', 'confirm' => 'yes']);
   return apicall('password_remove', ['current' => 'third long password', 'confirm' => 'yes'])['code'] === 429 && und_auth_kind() === 'file'; })());
 
@@ -99,6 +102,7 @@ $r = apicall('save', ['config' => json_encode($cfg), 'creds' => '{}']);
 t('a new address with the kept key is refused', $r['code'] === 400 && strpos((string)$r['j']['error'], 'Radarr') !== false, json_encode($r['j']));
 t('so is Test, which would send it there', apicall('test', ['id' => 'abcd1234', 'config' => json_encode($cfg), 'creds' => '{}'])['code'] === 400);
 t('and the card builder', apicall('probe', ['id' => 'abcd1234', 'config' => json_encode($cfg), 'creds' => '{}'])['code'] === 400);
+t('a key inside the address is refused too', (function () use ($cfg) { foreach ($cfg['groups'] as &$g) foreach ($g['services'] as &$sv) if ($sv['id'] === 'abcd1234') { $sv['url'] = 'http://198.51.100.1/{{RADARR_API_KEY}}'; $sv['key'] = ''; } return apicall('test', ['id' => 'abcd1234', 'config' => json_encode($cfg), 'creds' => json_encode(['abcd1234' => ['key' => '']])])['code'] === 400; })());
 t('typing the key again moves it', apicall('save', ['config' => json_encode($cfg), 'creds' => json_encode(['abcd1234' => ['key' => 'second-key-value']])])['code'] === 200);
 
 /* ---- a VM's console address ---- */

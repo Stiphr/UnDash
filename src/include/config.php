@@ -565,7 +565,7 @@ function und_service_ids(array $cfg) { $ids = []; foreach ($cfg['groups'] as $g)
  * legacy expression() / behavior / -moz-binding, javascript: and a closing </style>.
  */
 function und_sanitize_css($css) {
-  $css = str_replace("\0", '', (string)$css);
+  $css = str_replace(["\0", "\r\n", "\r"], ['', "\n", "\n"], (string)$css);
   if (strlen($css) > 102400) $css = substr($css, 0, 102400);
   $css = preg_replace('#</\s*style#i', '', $css);
   $css = preg_replace('/@import[^;]*;?/i', '/* @import removed */', $css);
@@ -624,6 +624,14 @@ function und_save_secrets(array $s) {
 
 function und_var_is_secret($name) { return preg_match('/KEY|TOKEN|PASS|SECRET|AUTH|COOKIE|SESSION|CREDENTIAL/i', $name) === 1; }
 
+/** Does this text refer to a value that must not be shown? Names used as an app's key or password count, whatever they are called. */
+function und_has_secret_ref($s) {
+  if (!preg_match_all('/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/', (string)$s, $m)) return false;
+  $keys = und_key_names(und_load_config());
+  foreach ($m[1] as $n) if (und_var_is_secret($n) || isset($keys[strtoupper($n)])) return true;
+  return false;
+}
+
 /** Replace {{NAME}} with variable values. UNRAID_IP is built in. Unknown names are left as they are. */
 function und_resolve($s, array $vars) {
   if (!und_has($s, '{{')) return $s;
@@ -643,6 +651,7 @@ function und_service_full(array $cfg, $id) {
     $c = $sec['svc'][$id] ?? [];
     // credentials: a reference in config.yaml ({{RADARR_API_KEY}}) to a value in .env
     foreach (['key', 'password', 'username'] as $f) { $v = (string)($s[$f] ?? '') !== '' ? (string)$s[$f] : (string)($c[$f] ?? ''); $s[$f] = und_resolve($v, $sec['vars']); if (und_ref_name($s[$f])) $s[$f] = ''; }
+    if (und_has_secret_ref($s['href'])) $s['href'] = '';       // links go to the browser, so a secret has no place in one
     foreach (['url', 'href'] as $f) $s[$f] = und_resolve($s[$f], $sec['vars']);
     $s['options'] = json_decode(und_resolve(json_encode($s['options']), array_map(function ($v) { return trim(json_encode((string)$v), '"'); }, $sec['vars'])), true) ?: [];
     $s['_group'] = $g['name'];
@@ -694,7 +703,7 @@ function und_layout_view(array $cfg) {
     $src = trim($s['href']) !== '' ? $s['href'] : (preg_match('#^https?://[^/@?\s]+(/[^?@\s]*)?$#i', trim($s['url'])) ? trim($s['url']) : '');
     $h = und_resolve($src, $vars);
     // a link that would carry a secret variable is not resolved for the browser
-    if (preg_match_all('/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/', $src, $m)) foreach ($m[1] as $n) if (und_var_is_secret($n)) $h = '';
+    if (und_has_secret_ref($src)) $h = '';
     $s['href_resolved'] = preg_match('#^(https?://|/)#i', $h) ? $h : '';
   }
   return $cfg;

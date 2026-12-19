@@ -105,7 +105,7 @@ Environment variables:
 | `UNDASH_PASSWORD` | | dashboard password; when set, it replaces the one chosen in the browser |
 | `UNDASH_PORT` | 9099 | the port inside the container (normally leave it and change the host port) |
 | `PHP_CLI_SERVER_WORKERS` | 12 | parallel requests |
-| `UNDASH_TLS_VERIFY` | | `1` checks the certificate of every https:// app address (off by default: LAN apps mostly use self-signed certificates) |
+| `UNDASH_TLS_VERIFY` | | `1` checks the certificate of every https:// address (off by default: LAN apps mostly use self-signed certificates). The server's own certificate is always checked: a publicly trusted one, or the one seen on the first connection |
 | `UNDASH_TRUSTED_PROXIES` | | addresses of your reverse proxies (IPs or CIDR, comma separated). Set it when UnDash sits behind one: each visitor then counts on their own for wrong passwords, instead of all sharing the proxy's address, and sign-in cookies are marked Secure when the proxy says the visit is HTTPS |
 | `UNDASH_ALLOWED_HOSTS` | | host names that may open a dashboard that has no password (see the template) |
 
@@ -115,6 +115,8 @@ The container log (Docker tab > UnDash > Logs) shows a one-time setup code. Open
 enter the code and choose a password (10+ characters). Or press **Continue without a password** (no code needed):
 not recommended, because anyone who can reach the port can then see and control your containers and VMs, but you can
 add a password any time in Settings > Connection > **Dashboard password** (where it can also be changed or removed).
+That needs the setup code too, so only someone who can read the container log can set it; without a password the log shows
+the code at every start.
 Then Settings > Connection > **Test connection** shows which parts of the API the key can read.
 
 ## Networking
@@ -148,6 +150,8 @@ run it by hand or push a version tag.
 ## Security
 
 * Runs as uid 99 / gid 100 (Unraid's nobody:users), unprivileged, read-only code, `tini` as init (clean stop).
+* nginx takes the connections and PHP-FPM runs UnDash behind it. Requests over 12 MB are refused. If either stops, the container
+  stops, so run it with a restart policy (`--restart unless-stopped`).
 * No Docker socket: containers are managed through the server's API with the key's own permissions.
 * The API key and app credentials stay on the server (`/config/.env`, mode 600); the browser only sees
   "saved". `config.yaml` never holds them.

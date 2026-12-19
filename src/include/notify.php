@@ -51,13 +51,16 @@ function und_notify_view() {
 /** Stores one channel. An empty secret keeps the stored one. */
 function und_notify_set($id, array $vals) {
   if (!isset(UND_NOTIFY_CHANNELS[$id])) return ['error' => 'Unknown channel.'];
-  $env = und_env(); $new = $env;
+  $env = und_env(); $new = $env; $kept = false;
   foreach (UND_NOTIFY_CHANNELS[$id][1] as $f => $x) {
     $v = trim((string)($vals[$f] ?? ''));
-    if ($v === '' && $x[2]) $v = (string)($env[$x[0]] ?? '');
+    if ($v === '' && $x[2]) { $v = (string)($env[$x[0]] ?? ''); if ($v !== '' && $f !== 'url') $kept = true; }
     if ($v === '' && $x[3]) return ['error' => $x[1] . ' is needed.'];
     if ($v !== '') $new[$x[0]] = $v;
   }
+  // like an app's key: a saved token goes only to the address it was saved for
+  $u = UND_NOTIFY_CHANNELS[$id][1]['url'][0] ?? '';
+  if ($kept && $u !== '' && und_url_server($env[$u] ?? '') !== und_url_server($new[$u] ?? '')) return ['error' => 'Type the token again: a saved one is only sent to the address it was saved for.'];
   $bad = und_notify_check($id, $new);
   if ($bad !== '') return ['error' => $bad];
   return und_env_write($new) ? ['ok' => true] : ['error' => 'The channel could not be saved. Check that the configuration folder is writable.'];

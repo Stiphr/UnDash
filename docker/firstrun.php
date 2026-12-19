@@ -5,7 +5,7 @@
  *    config.yaml and .env from it (or the files of older versions, which are converted on first use). Nothing that
  *    already exists in /config is overwritten.
  *  - convert settings of older versions (config.json, secrets.json, ...) into config.yaml and .env.
- *  - print the one-time setup code when no password is configured yet.
+ *  - print the one-time setup code while there is no password (also after choosing to go without one).
  */
 require_once '/app/include/lib.php';
 require_once '/app/include/auth.php';
@@ -25,8 +25,8 @@ if ($c['url'] === '' || $c['key'] === '') echo "Your server is not connected yet
 $code = und_setup_code_ensure();
 if ($code !== null) {
   echo "------------------------------------------------------------\n";
-  echo " No password is set yet. Open UnDash in a browser and use\n";
-  echo " this one-time setup code:  $code\n";
+  echo " No password is set. To set one, open UnDash in a browser\n";
+  echo " and use this one-time setup code:  $code\n";
   echo " (or set UNDASH_PASSWORD in the container settings)\n";
   echo "------------------------------------------------------------\n";
 }

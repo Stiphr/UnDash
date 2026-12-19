@@ -80,12 +80,12 @@ docker run -d --name UnDash --restart unless-stopped -p 9099:9099 \
 
 **4. First start.** Open `http://YOUR_SERVER_IP:9099`.
 - **Set a password (recommended):** enter the one-time setup code from the container log (**Docker > UnDash > Logs**) and choose a password of 10+ characters.
-- **Continue without a password:** skips the code. Anyone who can reach the port can then use the dashboard. You can add a password later in **Settings > Server connection**.
+- **Continue without a password:** skips the code. Anyone who can reach the port can then use the dashboard. You can add a password later in **Settings > Server connection**, with the setup code from the container log.
   Without a password UnDash only answers at the server's IP address or name (`tower`, `tower.local`), so another web page cannot reach it through a host name of its own. Opening it through another name, such as a reverse proxy's, needs a password or that name in `UNDASH_ALLOWED_HOSTS`.
 
 To update, use **Update** in the Docker tab. UnDash shows a badge next to its version when a new release is out.
 
-**Try the release candidate:** the `ghcr.io/stiphr/undash:beta` image is the next version, now 1.0.0rc. Run it as a second container with its own port and config folder, so your stable dashboard stays as it is.
+**Try the release candidate:** the `ghcr.io/stiphr/undash:beta` image is the next version, now 1.0.1rc. Run it as a second container with its own port and config folder, so your stable dashboard stays as it is.
 
 ### On TrueNAS
 
@@ -108,7 +108,7 @@ services:
 
 The folder must be writable by uid 99, gid 100.
 
-**3. Connect it.** Open `http://YOUR_SERVER_IP:9099`, set a password with the setup code from the app's logs, then choose **TrueNAS** in the setup wizard or **Settings > Server connection**. Enter `https://YOUR_SERVER_IP`, the key and its user name. HTTPS is required, because the key must not travel unencrypted; TrueNAS's own self-signed certificate is fine.
+**3. Connect it.** Open `http://YOUR_SERVER_IP:9099`, set a password with the setup code from the app's logs, then choose **TrueNAS** in the setup wizard or **Settings > Server connection**. Enter `https://YOUR_SERVER_IP`, the key and its user name. HTTPS is required, because the key must not travel unencrypted; TrueNAS's own self-signed certificate is fine: UnDash remembers it on the first connection and sends the key to no other server.
 
 To connect from the container settings instead, set `TRUENAS_API_URL`, `TRUENAS_API_KEY` and `TRUENAS_API_USER`.
 
@@ -276,10 +276,11 @@ Anyone with the link can open it, so share it like a password. Set a dashboard p
 - Every action is a fixed, validated operation on a known container or VM; nothing from the browser is run as a command.
 - The Docker image runs unprivileged as uid 99, with no Docker socket: everything goes through your server's API with the key you scope.
 - Sessions are HttpOnly with CSRF protection and a strict Content-Security-Policy.
-- Password guessing is slowed down hard: 5 wrong tries lock an address out for 15 minutes, and each lockout after that lasts twice as long, up to a day. Repeated wrong passwords raise an alert with the address. The commonest passwords are refused. If you lock yourself out, restart the container.
-- Keys and passwords stay on the server, and a saved one is only sent to the address it was saved for. Moving an app to a new address asks for its key again.
+- Password guessing is slowed down hard: 5 wrong tries lock an address out for 15 minutes, and each lockout after that lasts twice as long, up to a day. Many wrong tries from different addresses slow sign-in down for everyone, but lock out only the addresses that made them. Repeated wrong passwords raise an alert with the address. The commonest passwords are refused. If you lock yourself out, restart the container.
+- Keys and passwords stay on the server, and a saved one is only sent to the address it was saved for. Moving an app to a new address asks for its key again, and so does importing a file that uses your keys at another address.
 - Port 9099 is plain HTTP. Use it on your LAN, or put a reverse proxy with HTTPS in front. Behind a proxy, set `UNDASH_TRUSTED_PROXIES` to its address, so each visitor counts on their own for wrong passwords and sign-in cookies are marked Secure.
 - **Set a dashboard password.** Without one, anyone who can reach the port can use the dashboard and control your containers, and none of the sign-in protection above applies.
+- Over https, the Unraid or TrueNAS API key goes only to a server with a publicly trusted certificate, or with the certificate UnDash saw on its first connection. When you replace that certificate, press **Test connection** in **Settings > Server connection** and trust the new one.
 - Certificates of the apps UnDash reads are not checked by default (LAN apps mostly use self-signed ones). Set `UNDASH_TLS_VERIFY=1` in the container settings to check them.
 - Numbers typed into Settings are checked before they can be saved; a value the server still has to bring inside its limits is named after saving, never changed in silence.
 

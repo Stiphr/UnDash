@@ -1,0 +1,46 @@
+# The web server in front of PHP. It refuses an oversized request before PHP sees it, and waits for slow clients itself.
+# entrypoint.sh fills in @PORT@ and runs it from /tmp/undash-web.
+daemon off;
+worker_processes 1;
+pid /tmp/undash-web/nginx.pid;
+error_log /dev/stderr error;
+events { worker_connections 512; }
+http {
+  access_log off;
+  server_tokens off;
+  default_type text/plain;
+  client_body_temp_path /tmp/undash-web/body;
+  fastcgi_temp_path /tmp/undash-web/fastcgi;
+  proxy_temp_path /tmp/undash-web/proxy;
+  uwsgi_temp_path /tmp/undash-web/uwsgi;
+  scgi_temp_path /tmp/undash-web/scgi;
+
+  client_max_body_size 12m;         # the same as post_max_size
+  client_header_timeout 15s;
+  client_body_timeout 30s;
+  send_timeout 60s;
+
+  server {
+    listen 0.0.0.0:@PORT@;
+    # every path goes to the router, which decides what it is; no file is served from here
+    location / {
+      fastcgi_pass unix:/tmp/undash-web/php.sock;
+      fastcgi_param SCRIPT_FILENAME /app/standalone/router.php;
+      fastcgi_param SCRIPT_NAME /router.php;
+      fastcgi_param REQUEST_URI $request_uri;
+      fastcgi_param QUERY_STRING $query_string;
+      fastcgi_param REQUEST_METHOD $request_method;
+      fastcgi_param CONTENT_TYPE $content_type;
+      fastcgi_param CONTENT_LENGTH $content_length;
+      fastcgi_param SERVER_PROTOCOL $server_protocol;
+      fastcgi_param SERVER_PORT $server_port;
+      fastcgi_param SERVER_NAME $host;
+      fastcgi_param REMOTE_ADDR $remote_addr;
+      fastcgi_param REMOTE_PORT $remote_port;
+      fastcgi_param HTTP_PROXY "";
+      fastcgi_read_timeout 600s;    # some server actions take minutes
+      fastcgi_buffers 16 32k;
+      fastcgi_buffer_size 32k;
+    }
+  }
+}

@@ -88,7 +88,7 @@ function und_import_summary(array $file, $rawGroups) {
 
 /**
  * Apply a checked import; a backup is taken first, so it can be undone from the backup list.
- *   config  replaces config.yaml (layout, apps, theme ...). Your .env stays; the Unraid API address is only filled in when none is set.
+ *   config  replaces config.yaml (layout, apps, theme ...). Your .env stays; the Unraid API address is only filled in when neither an address nor a key is set.
  *   env     adds the values to .env (a value in the file replaces the one stored under the same name).
  */
 function und_import_apply($raw) {
@@ -98,20 +98,26 @@ function und_import_apply($raw) {
   $bk = und_backup('before import');
   if ($f['kind'] === 'env') {
     $env = und_env();
-    foreach ($f['env'] as $k => $v) $env[$k] = $v;
+    $was = $env; $cfg = und_load_config(); $typed = [];
+    foreach ($f['env'] as $k => $v) { $env[$k] = $v; $typed[] = ['name' => $k, 'value' => $v]; }
+    // a shared address in the file must not carry keys the file does not hold to another server
+    if ($moved = und_creds_moved($cfg, $cfg, [], $env, $was, $typed)) return ['error' => 'This file changes the address of ' . $moved . ' but does not hold its key or password. Add those to the file, or change the address in Settings.'];
     if (!und_env_write($env)) return ['error' => 'The .env file could not be written. Check that ' . und_store_dir() . ' is writable.'];
     return ['ok' => true, 'backup' => $bk];
   }
   if (empty($f['presets_in'])) $f['config']['presets'] = und_load_config()['presets'];        // a file without presets leaves yours alone
+  // values from the file fill empty ones; a {{NAME}} the config uses but .env lacks gets an empty entry, so Settings lists it to fill in
+  $env = und_env(); $before = $env;
+  foreach ($f['env'] as $k => $v) if (!isset($env[$k]) || $env[$k] === '') $env[$k] = $v;
+  // a file someone else wrote can name your keys next to their own address: those apps are asked for a key instead
+  $f['config'] = und_creds_bind($f['config'], und_load_config(), $before, $env, $before, $renamed);
+  foreach ($renamed as $new => $name) $env[$new] = (string)($f['env'][$name] ?? '');
   if (!und_save_config($f['config'], false)) return ['error' => 'Could not write the configuration directory.'];
   $parts = [];
   if ($f['css'] !== null) $parts['custom_css'] = trim(und_sanitize_css($f['css'])) === '' ? null : und_sanitize_css($f['css']);
   if ($f['ignored'] !== null) $parts['ignored_alerts'] = $f['ignored'] ? und_ignore_clean($f['ignored']) : null;
-  if ($f['unraid_url'] !== '' && preg_match('#^https?://#i', $f['unraid_url']) && (string)(und_doc()['unraid']['url'] ?? '') === '') $parts['unraid'] = array_filter(['url' => und_clip($f['unraid_url'], 300), 'type' => ($f['unraid_type'] ?? '') === 'truenas' ? 'truenas' : '', 'user' => und_clip((string)($f['unraid_user'] ?? ''), 100)]);
+  if ($f['unraid_url'] !== '' && preg_match('#^https?://#i', $f['unraid_url']) && (string)(und_doc()['unraid']['url'] ?? '') === '' && und_api_conf()['key'] === '') $parts['unraid'] = array_filter(['url' => und_clip($f['unraid_url'], 300), 'type' => ($f['unraid_type'] ?? '') === 'truenas' ? 'truenas' : '', 'user' => und_clip((string)($f['unraid_user'] ?? ''), 100)]);
   if ($parts) und_doc_write($parts);
-  // values from the file fill empty ones; a {{NAME}} the config uses but .env lacks gets an empty entry, so Settings lists it to fill in
-  $env = und_env(); $before = $env;
-  foreach ($f['env'] as $k => $v) if (!isset($env[$k]) || $env[$k] === '') $env[$k] = $v;
   foreach (array_keys(und_cfg_refs($f['config'])) as $n) if (!isset($env[$n]) && $n !== 'UNRAID_IP') $env[$n] = '';
   if ($env !== $before && !und_env_write($env)) return ['error' => 'The settings were imported, but the .env file could not be written. Check that ' . und_store_dir() . ' is writable.', 'backup' => $bk];
   return ['ok' => true, 'backup' => $bk];

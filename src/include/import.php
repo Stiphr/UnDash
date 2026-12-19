@@ -235,12 +235,16 @@ function und_hp_convert($servicesYaml, $settingsYaml = '', $envText = '') {
 /** Save a converted import: the layout becomes config.yaml, addresses are written into the apps, keys go to .env. */
 function und_hp_apply(array $conv) {
   und_config_lock();
-  $vars = und_secrets()['vars'];
+  $vars = [];       // only what came with the import: stored values stay references, and go only where they went before
   foreach ($conv['vars'] as $n => $v) if ($v !== null) $vars[strtoupper($n)] = (string)$v;
-  $res = und_store_convert(und_normalize($conv['config']), $vars, $conv['secrets']);
-  und_save_config($res['config']);
-  $env = und_env();
+  $res = und_store_convert(und_normalize($conv['config']), $vars, $conv['secrets'], true);
+  $env = und_env(); $before = $env;
   foreach ($res['env'] as $k => $v) if ($v !== '' || !isset($env[$k])) $env[$k] = $v;
+  $stored = array_filter($before, function ($v, $k) use ($env) { return $env[$k] === $v; }, ARRAY_FILTER_USE_BOTH);
+  $cfg = und_creds_bind($res['config'], und_load_config(), $stored, $env, $before, $renamed);
+  foreach ($renamed as $new => $name) $env[$new] = '';
+  foreach (array_keys(und_cfg_refs($cfg)) as $n) if (!isset($env[$n]) && $n !== 'UNRAID_IP') $env[$n] = '';
+  und_save_config($cfg);
   und_env_write($env);
   return ['ok' => true];
 }

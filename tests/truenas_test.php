@@ -47,6 +47,23 @@ t('a good key logs in', !isset($cn['error']) && !$cn['dead'], json_encode($cn['e
 $r = und_tn_call($cn, 'no.such.method');
 t('a method error is readable', strpos($r['error'] ?? '', 'Method does not exist') !== false && empty($r['auth']));
 und_tn_close($cn); calls();
+/* ---- the server's certificate ---- */
+$cf = und_api_cert_file(); $known = und_read_json($cf, []);
+t('the first connection remembers the server\'s self-signed key', strpos($known['pin'] ?? '', 'sha256//') === 0 && ($known['server'] ?? '') === "127.0.0.1:$port" && (fileperms($cf) & 0777) === 0600, json_encode($known));
+und_write_json($cf, ['pin' => 'sha256//' . base64_encode(str_repeat('x', 32))] + $known, true);
+$r = und_tn_open();
+t('another server at that address is refused', !empty($r['cert']) && strpos($r['error'], 'API key was not sent') !== false, json_encode($r['error'] ?? ''));
+t('and never sees the API key', !calls());
+$r = und_tn_test(); t('Settings can offer to trust it', empty($r['ok']) && !empty($r['cert']), json_encode($r)); calls();
+$h = und_http('GET', $URL, ['pin' => 'sha256//' . base64_encode(str_repeat('x', 32)), 'timeout' => 3]);
+t('the Unraid API request stops at the wrong key as well', !empty($h['cert']) && $h['code'] === 0, json_encode($h));
+$h = und_http('GET', $URL, ['pin' => $known['pin'], 'timeout' => 3]);
+t('and gets past the right one', empty($h['cert']), json_encode($h)); calls();
+und_write_json($cf, ['pin' => ''] + $known, true);
+$r = und_tn_open();
+t('a server that had a trusted certificate cannot fall back to a self-signed one', !empty($r['cert']) && !calls(), json_encode($r['error'] ?? ''));
+und_api_cert_forget(); $cn = und_tn_open();
+t('trusting it again works', !isset($cn['error']) && und_read_json($cf, [])['pin'] === $known['pin']); und_tn_close($cn); calls();
 $s = und_tn_system([]);
 t('with nothing read yet the page waits, and that is no fault', !empty($s['none']) && strpos($s['error'], 'Connecting') !== false, json_encode($s));
 

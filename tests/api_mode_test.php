@@ -134,6 +134,7 @@ $j = und_read_json(und_tmp('key-refused.json'), []); $j['key'] = 'another-key'; 
 t('a new key starts over', und_api_can('docker'));
 foreach (['key-refused.json', 'key-perms.json', 'key-perms.tick'] as $f) @unlink(und_tmp($f));
 if ($GLOBALS['UND_HTTP_MOCK_WAS']) $GLOBALS['UND_HTTP_MOCK'] = $GLOBALS['UND_HTTP_MOCK_WAS']; else unset($GLOBALS['UND_HTTP_MOCK']);
+t('a flood from everywhere else does not lock out an address that did nothing', (function () { for ($i = 0; $i < 40; $i++) und_login_failed('10.77.0.' . $i); return und_login_flood() && und_login_check('10.0.0.200', 'a long password') === 'ok'; })());
 putenv('UNDASH_PASSWORD=from-env-password');
 t('UNDASH_PASSWORD takes over', und_auth_kind() === 'env' && und_password_ok('from-env-password') && !und_password_ok('a long password'));
 putenv('UNDASH_PASSWORD');

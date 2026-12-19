@@ -204,10 +204,9 @@ switch ($action) {
     $lk = und_config_lock();
     $cfg = $J('config');
     if (!$cfg || !isset($cfg['groups'])) fail('Nothing to save.');
-    $old = und_load_config(); $env = und_env();
-    $norm = und_creds_apply(und_normalize($cfg), $old, $J('creds') ?: [], $env);
-    if ($moved = und_creds_moved($norm, $old, $J('creds') ?: [], $env)) fail('Type the key or password for ' . $moved . ' again: a saved one is only sent to the address it was saved for.');
-    if (isset($_POST['shared'])) $env = und_shared_apply($env, $old, $norm, $J('shared') ?: []);
+    $in = und_creds_incoming($cfg, und_load_config(), $J('creds') ?: [], isset($_POST['shared']) ? ($J('shared') ?: []) : null);
+    if (isset($in['error'])) fail($in['error']);
+    $norm = $in['cfg']; $env = $in['env'];
     if (!und_save_config($norm)) fail('Could not write the configuration directory. Check that ' . und_store_dir() . ' is writable.', 500);
     if (!und_env_write($env)) fail('Could not write the .env file in ' . und_store_dir() . '.', 500);
     if (isset($_POST['css']) && !und_save_css($P('css'), false)) fail('The settings were saved, but the custom CSS could not be written to ' . und_store_dir() . '.', 500);
@@ -254,10 +253,9 @@ switch ($action) {
     // try one app with what the form shows, before it is saved (nothing is written)
     $cfg = $J('config'); $id = $P('id');
     if (!$cfg || !preg_match('/^[a-f0-9]{8}$/', $id)) fail('Nothing to test.');
-    $env = und_env(); $old = und_load_config();
-    $norm = und_creds_apply(und_normalize($cfg), $old, $J('creds') ?: [], $env);
-    if ($moved = und_creds_moved($norm, $old, $J('creds') ?: [], $env)) fail('Type the key or password for ' . $moved . ' again: a saved one is only sent to the address it was saved for.');
-    if (isset($_POST['shared'])) $env = und_shared_apply($env, $old, $norm, $J('shared') ?: []);
+    $in = und_creds_incoming($cfg, und_load_config(), $J('creds') ?: [], isset($_POST['shared']) ? ($J('shared') ?: []) : null);
+    if (isset($in['error'])) fail($in['error']);
+    $norm = $in['cfg']; $env = $in['env'];
     $GLOBALS['UND_TEST_SECRETS'] = ['vars' => array_diff_key($env, array_flip(UND_ENV_RESERVED)), 'svc' => [], 'unraid' => []];
     out(und_fetch_service($norm, $id));
   }
@@ -265,10 +263,9 @@ switch ($action) {
   case 'probe': {
     $cfg = $J('config'); $id = $P('id');
     if (!$cfg || !preg_match('/^[a-f0-9]{8}$/', $id)) fail('Nothing to read.');
-    $env = und_env(); $old = und_load_config();
-    $norm = und_creds_apply(und_normalize($cfg), $old, $J('creds') ?: [], $env);
-    if ($moved = und_creds_moved($norm, $old, $J('creds') ?: [], $env)) fail('Type the key or password for ' . $moved . ' again: a saved one is only sent to the address it was saved for.');
-    if (isset($_POST['shared'])) $env = und_shared_apply($env, $old, $norm, $J('shared') ?: []);
+    $in = und_creds_incoming($cfg, und_load_config(), $J('creds') ?: [], isset($_POST['shared']) ? ($J('shared') ?: []) : null);
+    if (isset($in['error'])) fail($in['error']);
+    $norm = $in['cfg']; $env = $in['env'];
     $GLOBALS['UND_TEST_SECRETS'] = ['vars' => array_diff_key($env, array_flip(UND_ENV_RESERVED)), 'svc' => [], 'unraid' => []];
     out(und_customapi_probe($norm, $id));
   }
@@ -299,6 +296,8 @@ switch ($action) {
     out(['ok' => true]);
   }
   case 'unraid_test': out(und_api_test());
+  /* the owner says the server's certificate was renewed: the next connection learns the new one */
+  case 'unraid_trust': und_api_cert_forget(); und_history_add('server', 'Server certificate', 'trusted again', true); out(und_api_test());
   /* the System tiles without an API key: saved only when the address answers */
   case 'glances_save': {
     $lk = und_config_lock();
@@ -313,7 +312,7 @@ switch ($action) {
   }
 
   /* ---- the dashboard password (Docker version) ---- */
-  case 'auth_status': out(['kind' => und_auth_kind()]);
+  case 'auth_status': und_setup_code_ensure(); out(['kind' => und_auth_kind()]);
   case 'password_set': case 'password_remove': {
     $kind = und_auth_kind();
     if ($kind === 'env') fail('The password comes from UNDASH_PASSWORD in the container settings; change it there.');
@@ -321,6 +320,11 @@ switch ($action) {
       $ip = und_client_ip(); $tried = und_login_check($ip, $P('current'));
       if ($tried === 'locked') fail(und_login_msg($ip), 429);
       if ($tried !== 'ok') fail('The current password is wrong.', 403);
+    } elseif ($action === 'password_set') {
+      // everyone who reaches the port is signed in now, so being signed in does not prove this is the owner
+      $ip = und_client_ip(); $tried = und_setup_code_check($ip, $P('code'));
+      if ($tried === 'locked') fail(und_login_msg($ip), 429);
+      if ($tried !== 'ok') fail('The setup code is wrong. It is in the container log (Docker tab > UnDash > Logs).', 403);
     }
     if ($action === 'password_remove') { if ($P('confirm') !== 'yes') fail('Confirm going without a password.'); $r = und_auth_open(); }
     else { if ($P('password') !== $P('password2')) fail('The passwords do not match.'); $r = und_password_set($P('password')); }

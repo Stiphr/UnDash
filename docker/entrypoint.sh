@@ -23,7 +23,20 @@ php -d auto_prepend_file= /usr/local/bin/firstrun.php
 # per-container CPU and memory, read every few seconds while a dashboard is open
 ( while true; do php -d auto_prepend_file= -d display_errors=0 -d log_errors=1 -d error_log=/dev/stderr /app/scripts/statpoll.php; sleep 5; done ) &
 
+# nginx takes the connections and hands them to PHP; both keep their files here
+WEB=/tmp/undash-web
+rm -rf "$WEB"; mkdir -p "$WEB"; chmod 700 "$WEB"
+sed "s/@PORT@/$PORT/" /usr/local/etc/undash/nginx.conf.in > "$WEB/nginx.conf"
+php-fpm -F -y /usr/local/etc/undash/php-fpm.conf -d auto_prepend_file= -d expose_php=0 -d display_errors=0 -d log_errors=1 -d error_log=/dev/stderr \
+  -d post_max_size=12M -d memory_limit=256M -d max_execution_time=0 &
+FPM=$!
+nginx -e /dev/stderr -c "$WEB/nginx.conf" &
+NGINX=$!
+trap 'kill "$FPM" "$NGINX" 2>/dev/null || true; exit 0' TERM INT
+
 echo "UnDash listening on port $PORT (inside the container)"
-# PHP's built-in server prints every connection; only errors and UnDash's own messages are kept
-php -d auto_prepend_file= -d expose_php=0 -d display_errors=0 -d log_errors=1 -d error_log=/dev/stderr -d post_max_size=12M -d memory_limit=256M \
-  -S "0.0.0.0:$PORT" -t /app/standalone /app/standalone/router.php 2>&1 | grep -vE '(Accepted|Closing)$|\[[0-9]+\]: [A-Z]+ /'
+# one without the other is no dashboard: stop, so Docker's restart policy starts both again
+while kill -0 "$FPM" 2>/dev/null && kill -0 "$NGINX" 2>/dev/null; do sleep 2 & wait $!; done
+echo "UnDash: the web server stopped, so the container stops too." >&2
+kill "$FPM" "$NGINX" 2>/dev/null || true
+exit 1

@@ -59,7 +59,7 @@ function und_dl_service(array $cfg, $id) {
 
 /** A qBittorrent request with its login cookie (logs in again once when the cookie expired). */
 function und_qbit_req(array $s, $path, $method = 'GET', $body = null) {
-  $cf = und_tmp('qbit-' . $s['id'] . '.sid');
+  $cf = und_login_cache($s, 'qbit', '.sid');
   $login = function () use ($s, $cf) {
     $r = und_http('POST', und_u($s['url'], '/api/v2/auth/login'), ['body' => http_build_query(['username' => $s['username'], 'password' => $s['password']]),
       'headers' => ['Referer' => rtrim($s['url'], '/'), 'Content-Type' => 'application/x-www-form-urlencoded']]);

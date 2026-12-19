@@ -1,7 +1,7 @@
 <?php
 /*
- * UnDash - the standalone port (default 9099), started by scripts/rc.undash with PHP's built-in web server:
- *   php -S <BIND>:<PORT> -t standalone standalone/router.php
+ * UnDash - the standalone port (default 9099). In the Docker image nginx sends every request here through PHP-FPM (docker/);
+ * the tests run it with PHP's built-in web server.
  * Serves the full-window dashboard, its assets and the API. Every request except the sign-in redirect needs a session
  * (see include/auth.php); every API call also needs the session's CSRF token and a same-origin request.
  */
@@ -48,7 +48,7 @@ function sa_form_page($title, $intro, $fields, $error = '', $skip = false) {
     // a second form, so skipping never needs the code or the password fields
     echo '</form><form class="login card skip" method="post"><input type="hidden" name="pre" value="', $pre, '"><input type="hidden" name="skip" value="1">',
          '<p class="muted"><b>Recommended:</b> set a password. Without one, anyone who can open this address can see and control your containers and VMs. ',
-         'You can add a password later in Settings &gt; Server connection.</p><button class="btn" type="submit">Continue without a password</button>';
+         'You can add a password later in Settings &gt; Server connection, with the same setup code.</p><button class="btn" type="submit">Continue without a password</button>';
   }
   echo '</form></div></body></html>';
   exit;
@@ -134,14 +134,12 @@ if (!$sess) {
     if ($uri !== '/setup') { if ($method === 'GET' && $uri === '/') { header('Location: /setup', true, 303); exit; } sa_deny(401, 'Not signed in.'); }
     $err = '';
     if ($method === 'POST' && ($_POST['skip'] ?? '') === '1') {
-      // going without a password cannot lock anybody out (a password can be set later), so it needs no setup code
+      // needs no setup code, because it locks nobody out: setting a password later does need it
       if (!sa_pre_ok()) $err = 'The form expired. Try again.';
       else { $r = und_auth_open(); if (isset($r['error'])) $err = $r['error']; else { error_log('undash: dashboard password skipped from ' . sa_ip()); und_sess_new('open'); header('Location: /', true, 303); exit; } }
     } elseif ($method === 'POST') {
-      $code = trim((string)@file_get_contents(und_setup_file()));
       if (!sa_pre_ok()) $err = 'The form expired. Try again.';
-      elseif (und_login_throttled(sa_ip())) $err = und_login_msg(sa_ip());
-      elseif ($code === '' || !hash_equals($code, strtoupper(trim((string)($_POST['code'] ?? ''))))) { und_login_failed(sa_ip()); $err = 'The setup code is wrong. It is in the container log.'; }
+      elseif (($ck = und_setup_code_check(sa_ip(), $_POST['code'] ?? '')) !== 'ok') $err = $ck === 'locked' ? und_login_msg(sa_ip()) : 'The setup code is wrong. It is in the container log.';
       elseif ((string)($_POST['password'] ?? '') !== (string)($_POST['password2'] ?? '')) $err = 'The passwords do not match.';
       else { $r = und_password_set((string)$_POST['password']); if (isset($r['error'])) $err = $r['error']; else { und_sess_new('setup'); header('Location: /', true, 303); exit; } }
     }

@@ -164,7 +164,8 @@ function und_guest_streams(array $list) {
 
 /** An app card's numbers. An error says no more than that, because the app's own message can name its address. */
 function und_guest_service(array $cfg, array $p, $id) {
-  if (empty($p['sections']['apps']) || !in_array($id, $p['apps'], true)) return ['error' => 'Not available.'];
+  // ticked once is not enough: an app that was hidden or moved out of Apps since is no longer offered
+  if (empty($p['sections']['apps']) || !in_array($id, $p['apps'], true) || !in_array($id, array_column(und_guest_apps($cfg), 'id'), true)) return ['error' => 'Not available.'];
   $r = und_fetch_service($cfg, $id);
   if (isset($r['error'])) return ['error' => 'Not available right now.'];
   if (isset($r['streams'])) $r['streams'] = und_guest_streams((array)$r['streams']);

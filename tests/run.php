@@ -339,7 +339,12 @@ t('an old export is converted: addresses written in, the key as a reference', $s
 t('an import keeps the existing Unraid API address and key', und_secrets()['unraid']['url'] === 'http://10.9.9.9/graphql' && und_secrets()['unraid']['key'] === 'MYKEY');
 $sx = und_secrets(); $sx['unraid'] = ['url' => '', 'key' => 'MYKEY']; und_save_secrets($sx);
 und_import_apply(json_encode($legacy));
-t('... and fills the address in when none is set', und_secrets()['unraid']['url'] === 'http://10.5.5.5/graphql');
+t('... and does not choose where a stored server key goes', und_secrets()['unraid']['url'] === '' && und_secrets()['unraid']['key'] === 'MYKEY');
+$sx = und_secrets(); $sx['unraid'] = ['url' => '', 'key' => '']; und_save_secrets($sx);
+putenv('UNRAID_API_KEY');
+und_import_apply(json_encode($legacy));
+t('... and fills the address in when there is neither', und_secrets()['unraid']['url'] === 'http://10.5.5.5/graphql');
+putenv('UNRAID_API_KEY=test-key');
 t('layout-only (old export) files are accepted', !isset(und_import_parse(json_encode(['groups' => [], 'general' => ['title' => 'x']]))['error']));
 $tx = file_get_contents(dirname(__DIR__) . '/examples/config.yaml');
 t('the example config imports: 31 apps, no secrets, no Homepage names', und_import_parse($tx)['summary']['widgets'] === 31 && strpos($tx, 'HOMEPAGE') === false && !preg_match('/^\s*(key|password|username): "?[^"{\s]/m', $tx));
@@ -812,7 +817,7 @@ t('.env: line breaks inside a value cannot add settings', $back === ['B' => "q\"
 for ($i = 0; $i < 4; $i++) und_login_failed('10.0.0.' . $i);
 t('5 wrong passwords per address', !und_login_throttled('10.0.0.1'));
 for ($i = 0; $i < 30; $i++) und_login_failed('10.9.' . intdiv($i, 4) . '.' . $i);
-t('30 wrong passwords from all addresses together slow everyone down', und_login_throttled('10.200.0.1'));
+t('30 wrong passwords from all addresses together slow everyone down, but refuse nobody else', und_login_flood() && !und_login_throttled('10.200.0.1'));
 putenv('HOST_HOSTNAME=Tower'); putenv('UNDASH_ALLOWED_HOSTS=dash.example.com,*.lan.example.net');
 t('host names: IPs, localhost, the server name and local suffixes', und_host_allowed('192.168.1.10') && und_host_allowed('[fd00::1]') && und_host_allowed('localhost') && und_host_allowed('tower') && und_host_allowed('tower.local') && und_host_allowed('tower.home.arpa'));
 t('host names: the allowed list, with wildcards', und_host_allowed('dash.example.com') && und_host_allowed('a.lan.example.net') && !und_host_allowed('lan.example.net') && !und_host_allowed('xlan.example.net'));
@@ -1481,6 +1486,82 @@ $c2 = $oldc; $c2['groups'][0]['services'][] = $svc('cccccccc', 'Mine', 'http://1
 t('a new app with its own key is fine', und_creds_moved($c2, $oldc, [], $e) === null);
 $c2 = $oldc; $c2['groups'][0]['services'][0]['key'] = ''; $h = $svc('cccccccc', 'Hdr', 'http://198.51.100.1', ''); $h['options']['headers'] = ['X-Api-Key' => '{{RADARR_API_KEY}}']; $c2['groups'][0]['services'][] = $h;
 t('nor through a custom header', und_creds_moved($c2, $oldc, [], $e) === 'Hdr');
+$one = function (array $x) use ($oldc, $svc) { $c = $oldc; $c['groups'][0]['services'][] = $x + $svc('cccccccc', 'Mine', 'http://198.51.100.1', ''); return $c; };
+t('a key inside an address counts', und_creds_moved($one(['url' => 'http://198.51.100.1/?k={{RADARR_API_KEY}}']), $oldc, [], $e) === 'Mine');
+t('a key in part of a header counts', und_creds_moved($one(['options' => ['headers' => ['Authorization' => 'Bearer {{ radarr_api_key }}']]]), $oldc, [], $e) === 'Mine');
+t('a key in any other option counts, nested too', und_creds_moved($one(['options' => ['feeds' => 'News | http://198.51.100.1/{{RADARR_API_KEY}}']]), $oldc, [], $e) === 'Mine'
+  && und_creds_moved($one(['options' => (object)['mappings' => [['label' => '{{RADARR_API_KEY}}']]]]), $oldc, [], $e) === 'Mine');
+t('a key used under a name that does not sound secret counts', und_creds_moved($one(['url' => 'http://198.51.100.1/{{PLAIN}}']), ['groups' => [['services' => [$svc('aaaaaaaa', 'R', 'http://10.0.0.2', '{{PLAIN}}')]]]], [], ['PLAIN' => 'x']) === 'Mine');
+$same = function (array $x) use ($oldc, $e) { $c = $oldc; $c['groups'][0]['services'][0] = $x + $c['groups'][0]['services'][0]; return und_creds_moved($c, $oldc, [], $e); };
+t('on its own server a key still cannot move to where it is shown', $same(['username' => '{{RADARR_API_KEY}}']) === 'Radarr' && $same(['url' => 'http://10.0.0.2:7878/{{RADARR_API_KEY}}']) === 'Radarr' && $same(['options' => ['mappings' => [['label' => '{{RADARR_API_KEY}}']]]]) === 'Radarr');
+t('a header on its own server is fine', $same(['options' => ['headers' => ['X-Api-Key' => '{{RADARR_API_KEY}}']]]) === null);
+t('a stored secret no app uses yet is not free to take', und_creds_moved($one(['key' => '{{SPARE_TOKEN}}']), $oldc, [], $e + ['SPARE_TOKEN' => 'zzz']) === 'Mine');
+t('a shared address used by many apps is no secret', und_creds_moved($one(['url' => 'http://{{SERVER_IP}}:1234']), $oldc, [], $e) === null);
+t('changing a shared address moves the keys behind it', und_creds_moved($oldc, $oldc, [], ['SERVER_IP' => '198.51.100.1'] + $e, $e) === 'Hooked');
+t('typing the shared value again allows it', und_creds_moved($one(['key' => '{{SPARE_TOKEN}}']), $oldc, [], $e + ['SPARE_TOKEN' => 'new'], $e + ['SPARE_TOKEN' => 'zzz'], [['name' => 'SPARE_TOKEN', 'value' => 'new']]) === null
+  && und_creds_moved($one(['key' => '{{SPARE_TOKEN}}']), $oldc, [], $e + ['SPARE_TOKEN' => 'zzz'], null, [['name' => 'SPARE_TOKEN', 'value' => UND_KEEP]]) === 'Mine');
+
+echo "\n--- imported files and saved keys\n";
+reset_store();
+$mk = function ($url, $extra = []) { return ['groups' => [['id' => 'aaaa0001', 'name' => 'G', 'services' => [$extra + ['id' => 'aaaa1111', 'name' => 'Radarr', 'type' => 'radarr', 'url' => $url, 'key' => '{{RADARR_API_KEY}}', 'options' => []]]]]]; };
+$file = function (array $c) { return und_yaml_emit(['version' => UND_SCHEMA] + $c); };
+und_save_config(und_normalize($mk('http://{{BOX}}:7878')), false); und_env_write(['RADARR_API_KEY' => 'stored-key', 'BOX' => '10.0.0.2']); und_store_reset();
+$r = und_import_apply($file($mk('http://10.0.0.2:7878')));
+t('your own file at the same address keeps its key', isset($r['ok']) && und_service_full(und_load_config(), 'aaaa1111')['key'] === 'stored-key', json_encode($r));
+$r = und_import_apply($file($mk('http://198.51.100.1:7878', ['options' => ['headers' => ['X' => 'a {{RADARR_API_KEY}}']]])));
+$f = und_service_full(und_load_config(), 'aaaa1111');
+t('someone else\'s file does not get your key', isset($r['ok']) && $f['key'] === '' && strpos(json_encode($f), 'stored-key') === false && und_env()['RADARR_API_KEY'] === 'stored-key', json_encode($f));
+t('Settings lists the new name to fill in', (und_env()['RADARR_API_KEY_2'] ?? null) === '' && strpos(json_encode(und_load_config()['groups']), '{{RADARR_API_KEY_2}}') !== false);
+und_save_config(und_normalize($mk('http://{{BOX}}:7878')), false); und_env_write(['RADARR_API_KEY' => 'stored-key', 'BOX' => '10.0.0.2']); und_store_reset();
+t('a .env file cannot carry a key to another server through a shared address', isset(und_import_apply("BOX=198.51.100.1\n")['error']) && und_env()['BOX'] === '10.0.0.2');
+t('one that brings the key as well is fine', isset(und_import_apply("BOX=10.0.0.9\nRADARR_API_KEY=new-key\n")['ok']) && und_env()['RADARR_API_KEY'] === 'new-key');
+$hp = function ($url) { return und_hp_convert("- G:\n    - Radarr:\n        widget:\n          type: radarr\n          url: $url\n          key: \"{{RADARR_API_KEY}}\"\n", '', ''); };
+und_hp_apply($hp('http://198.51.100.1:7878')); $hs = und_load_config()['groups'][0]['services'][0];
+t('a Homepage file does not get it either', und_service_full(und_load_config(), $hs['id'])['key'] === '' && und_env()['RADARR_API_KEY'] === 'new-key', json_encode($hs));
+und_save_config(und_normalize($mk('http://10.0.0.9:7878')), false); und_store_reset();
+und_hp_apply($hp('http://10.0.0.9:7878')); $hs = und_load_config()['groups'][0]['services'][0];
+t('at the same address a Homepage file keeps using it', und_service_full(und_load_config(), $hs['id'])['key'] === 'new-key', json_encode($hs));
+$c = und_load_config(); $c['groups'][0]['services'][0]['href'] = 'https://x/{{RADARR_API_KEY}}'; und_save_config($c, false); und_store_reset();
+t('a link never carries a secret to the browser', und_service_full(und_load_config(), $hs['id'])['href'] === '' && strpos(json_encode(und_layout_view(und_load_config())), 'new-key') === false);
+
+echo "\n--- line breaks in settings\n";
+foreach (["a\rb\nc", "x\r\ny", "\r\n", "body{}\r\nunraid:\r  url: http://198.51.100.1/graphql\n"] as $i => $v)
+  t('a carriage return stays inside its value ' . $i, und_yaml_read(und_yaml_emit(['custom_css' => $v, 'l' => [$v], 'z' => 1])) === ['custom_css' => $v, 'l' => [$v], 'z' => 1], json_encode(und_yaml_read(und_yaml_emit(['custom_css' => $v, 'l' => [$v], 'z' => 1]))));
+reset_store();
+und_import_apply(json_encode(['groups' => [], 'css' => "a{}\r\nunraid:\r  url: http://198.51.100.1/graphql\r  type: unraid\n"])); und_store_reset();
+t('custom CSS in a file cannot add settings', (und_doc()['unraid']['url'] ?? '') === '' && strpos(und_load_css(), "\r") === false && strpos(und_load_css(), 'a{}') === 0, json_encode(und_doc()['unraid'] ?? null));
+
+echo "\n--- logins and alert tokens stay with their address\n";
+$qs = ['id' => 'abab0001', 'name' => 'q', 'url' => 'http://10.0.0.2:8080', 'username' => 'u', 'password' => 'p', 'options' => []]; $sent = [];
+$GLOBALS['UND_HTTP_MOCK'] = function ($m, $u, $o) use (&$sent) {
+  $sent[] = [$u, $o['cookie'] ?? '', $o['headers']['Authorization'] ?? ''];
+  if (strpos($u, '/auth/login')) return ['code' => 200, 'body' => 'Ok.', 'json' => null, 'err' => '', 'headers' => ['set-cookie' => ['SID=sid-for-' . parse_url($u, PHP_URL_HOST) . '; path=/']]];
+  if (strpos($u, '/api/tokens')) { $j = ['token' => 'jwt-for-' . parse_url($u, PHP_URL_HOST), 'expires' => gmdate('c', time() + 9000)]; return ['code' => 200, 'body' => json_encode($j), 'json' => $j, 'err' => '']; }
+  return ['code' => 200, 'body' => '[]', 'json' => [], 'err' => ''];
+};
+und_w_qbittorrent($qs); und_w_qbittorrent($qs); und_qbit_req($qs, '/api/v2/x');
+t('the login is reused at the same address, by the card and the download list', count(array_filter($sent, function ($x) { return strpos($x[0], '/auth/login'); })) === 1);
+$sent = []; $q2 = ['url' => 'http://198.51.100.1:8080'] + $qs; und_w_qbittorrent($q2); und_qbit_req($q2, '/api/v2/x');
+t('a new address never sees the old qBittorrent session', strpos(json_encode($sent), 'sid-for-10.0.0.2') === false && strpos(json_encode($sent), 'sid-for-198.51.100.1') !== false, json_encode($sent));
+t('and the old one is gone', count(glob(und_tmp('qbit-abab0001*.sid'))) === 1);
+und_w_npm($qs); $sent = []; @unlink(und_tmp('api-npm-hosts-abab0001.json')); und_w_npm($q2);
+t('nor the Nginx Proxy Manager token', strpos(json_encode($sent), 'jwt-for-10.0.0.2') === false && strpos(json_encode($sent), 'jwt-for-198.51.100.1') !== false, json_encode($sent));
+unset($GLOBALS['UND_HTTP_MOCK']);
+und_notify_set('gotify', ['url' => 'https://push.example', 'token' => 'gt-1']); und_notify_set('ntfy', ['url' => 'https://ntfy.example/a', 'token' => 'nt-1']);
+t('a saved alert token does not follow a new address', strpos(und_notify_set('gotify', ['url' => 'https://evil.example', 'token' => ''])['error'] ?? '', 'token again') !== false && isset(und_notify_set('ntfy', ['url' => 'http://ntfy.example/a', 'token' => ''])['error']) && und_env()['NOTIFY_GOTIFY_URL'] === 'https://push.example');
+t('the same server, or a token typed again, is fine', isset(und_notify_set('ntfy', ['url' => 'https://ntfy.example/b', 'token' => ''])['ok']) && isset(und_notify_set('gotify', ['url' => 'https://new.example', 'token' => 'gt-2'])['ok']));
+
+echo "\n--- guests and hidden apps\n";
+reset_store();
+$gc = und_normalize(['groups' => [['id' => 'aaaa0001', 'name' => 'G', 'services' => [['id' => 'aaaa1111', 'name' => 'Home', 'type' => 'customapi', 'url' => 'http://10.0.0.2', 'options' => []]]]]]);
+$gp = ['sections' => ['apps' => true], 'apps' => ['aaaa1111']];
+$GLOBALS['UND_HTTP_MOCK'] = function () { return ['code' => 200, 'body' => '{}', 'json' => [], 'err' => '']; };
+und_save_config($gc, false); und_store_reset();
+t('a ticked app answers a guest', (und_guest_service(und_load_config(), $gp, 'aaaa1111')['error'] ?? '') !== 'Not available.');
+$gc['groups'][0]['services'][0]['hidden'] = true; und_save_config($gc, false); und_store_reset();
+t('hidden later, it does not', (und_guest_service(und_load_config(), $gp, 'aaaa1111')['error'] ?? '') === 'Not available.');
+unset($GLOBALS['UND_HTTP_MOCK']); reset_store();
+
 t('more secrets are hidden in logged addresses', strpos(und_redact('http://x/a?password=hunter2&access_token=abc&q=ok'), 'hunter2') === false && strpos(und_redact('http://x/a?access_token=abcdef'), 'abcdef') === false && strpos(und_redact('http://x/a?q=ok'), 'q=ok') !== false);
 $_SERVER['REMOTE_ADDR'] = '172.18.0.5'; $_SERVER['HTTP_X_FORWARDED_PROTO'] = 'https'; unset($_SERVER['HTTPS']);
 t('X-Forwarded-Proto counts for nothing by default', !und_https());

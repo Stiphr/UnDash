@@ -5863,22 +5863,23 @@
       clear(box);
       S.boot.auth = kind;
       if (kind === 'env') { box.appendChild(h('div', { class: 'banner' }, 'Set by UNDASH_PASSWORD in the container settings (Docker tab > UnDash > Edit). Change or remove it there.')); return; }
-      var v = { current: '', password: '', password2: '' }, msg = h('div', { class: 'sm', role: 'status', style: { 'margin-top': '8px' } });
+      var v = { current: '', code: '', password: '', password2: '' }, msg = h('div', { class: 'sm', role: 'status', style: { 'margin-top': '8px' } });
       var pw = function (k, lab, ac) { return F(lab, h('input', { type: 'password', autocomplete: ac, value: '', oninput: function (e) { v[k] = e.target.value; } })); };
       if (kind !== 'file') box.appendChild(h('div', { class: 'banner warn', style: { 'margin-bottom': '10px' } }, 'No password is set: anyone who can open this address can see and control your containers and VMs. Setting one is recommended.'));
       else box.appendChild(h('p', { class: 'muted sm' }, 'A password is set. Changing it signs out every other browser.'));
-      box.appendChild(h('div', { class: 'grid2' }, kind === 'file' ? pw('current', 'Current password', 'current-password') : null,
+      box.appendChild(h('div', { class: 'grid2' }, kind === 'file' ? pw('current', 'Current password', 'current-password') : F('Setup code', h('input', { type: 'text', autocomplete: 'one-time-code', value: '', oninput: function (e) { v.code = e.target.value; } }), 'In the container log: Docker tab > UnDash > Logs.'),
         pw('password', kind === 'file' ? 'New password (10+ characters)' : 'Password (10+ characters)', 'new-password'), pw('password2', 'Repeat it', 'new-password')));
       var done = function (j, ok) { if (j.error) { msg.style.color = 'var(--bad)'; txt(msg, j.error); return; } toast(ok); if (R.alerts) { R.alerts.sig = null; paintAlerts(S.live || {}); } paint(j.kind); };
       box.appendChild(h('div', { class: 'inl', style: { 'margin-top': '8px' } },
         btn(kind === 'file' ? 'Change password' : 'Set password', function () {
+          if (kind !== 'file' && !v.code.trim()) { msg.style.color = 'var(--bad)'; txt(msg, 'Enter the setup code from the container log.'); return; }
           if (v.password.length < 10) { msg.style.color = 'var(--bad)'; txt(msg, 'Use at least 10 characters.'); return; }
           if (v.password !== v.password2) { msg.style.color = 'var(--bad)'; txt(msg, 'The passwords do not match.'); return; }
           api('password_set', v).then(function (j) { done(j, kind === 'file' ? 'Password changed' : 'Password set'); });
         }, 'pri', 'check'),
         kind === 'file' ? btn('Remove password…', function () {
           if (!v.current) { msg.style.color = 'var(--bad)'; txt(msg, 'Enter the current password first.'); return; }
-          confirmBox('Go without a password?', 'Anyone who can open this address will be able to see and control your containers and VMs, without signing in. You can set a password again here at any time.', 'Remove password', true)
+          confirmBox('Go without a password?', 'Anyone who can open this address will be able to see and control your containers and VMs, without signing in. You can set a password again here, with the setup code from the container log.', 'Remove password', true)
             .then(function (y) { if (y) api('password_remove', { current: v.current, confirm: 'yes' }).then(function (j) { done(j, 'Password removed'); }); });
         }, 'danger', 'trash') : null), msg);
     }
@@ -5917,11 +5918,15 @@
         c.from_env.url && c.from_env.key ? null : btn('Save', function () { act('unraid_save', u, 'Saved').then(function (j) { if (!j.error) { S.bootStale = true; test(); } }); }, 'pri'),
         btn('Test connection', test, '', 'check')));
       box.appendChild(res);
-      function test() {
+      function test(trust) {
         clear(res).appendChild(h('div', { class: 'progress' }, h('i')));
-        api('unraid_test', {}, 60000).then(function (t) {
+        api(trust === true ? 'unraid_trust' : 'unraid_test', {}, 60000).then(function (t) {
           clear(res);
-          if (!t.ok) { res.appendChild(h('div', { class: 'banner bad' }, t.error || 'The connection failed.')); return; }
+          if (!t.ok) { res.appendChild(h('div', { class: 'banner bad' }, t.error || 'The connection failed.'));
+            if (t.cert) res.appendChild(btn('Trust the new certificate…', function () {
+              confirmBox('Trust this server\'s new certificate?', 'Only do this if you renewed or replaced the certificate yourself. Otherwise another device may be answering in your server\'s place, and it would get your API key.', 'Trust it', true).then(function (y) { if (y) test(true); });
+            }));
+            return; }
           res.appendChild(h('div', { class: 'banner ok' }, 'Connected to ' + t.hostname + ' (' + (u.type === 'truenas' ? 'TrueNAS ' : 'Unraid ') + t.unraid + (t.api ? ', API ' + t.api : '') + ').'));
           res.appendChild(h('div', { class: 'kv2 sm' }, Object.keys(t.access).map(function (k) { var y = t.access[k] === 'ok', opt = !y && (t.optional || {})[k]; return [h('span', null, k), h('span', { class: y ? 't-ok' : opt ? 'muted' : 't-bad', title: opt ? t.access[k] : null }, y ? 'readable' : opt || t.access[k])]; })));
         });

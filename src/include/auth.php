@@ -20,10 +20,13 @@ function und_sess_dir() { $d = und_tmp('sess'); @mkdir($d, 0700, true); return $
 function und_sess_file($sid) { return und_sess_dir() . '/' . hash('sha256', (string)$sid) . '.json'; }
 
 /** The UnDash session of this request, or null. */
+const UND_SESS_OWNER = ['password', 'setup', 'open'];      // the ways an owner signs in
 function und_sess_get() {
   $sid = (string)($_COOKIE[und_cookie('undash_sid')] ?? '');
   if (!preg_match('/^[a-f0-9]{64}$/', $sid)) return null;
   $s = und_read_json(und_sess_file($sid), null);
+  // guest sessions are kept in the same folder: one sent in the owner's cookie is nobody here
+  if (is_array($s) && !in_array($s['how'] ?? '', UND_SESS_OWNER, true)) return null;
   if (!is_array($s) || (int)($s['exp'] ?? 0) < time()) { @unlink(und_sess_file($sid)); return null; }
   if ((int)$s['exp'] - time() < UND_SESS_TTL - 600) { $s['exp'] = time() + UND_SESS_TTL; und_write_json(und_sess_file($sid), $s, true); }
   return $s;
@@ -110,7 +113,7 @@ function und_auth_kind() {
 function und_auth_open() {
   if (und_auth_kind() === 'env') return ['error' => 'The password comes from UNDASH_PASSWORD in the container settings; remove it there.'];
   if (!und_auth_set(['UNDASH_AUTH' => 'open'])) return ['error' => 'Could not write the .env file. Check the /config volume.'];
-  @unlink(und_setup_file());
+  und_setup_code_ensure();       // the first password still needs it: see und_setup_code_check
   return ['ok' => true];
 }
 
@@ -137,26 +140,43 @@ function und_password_set($pw) {
   return ['ok' => true];
 }
 
-/** The one-time code that proves the person creating the password can read the container log. Created at container start. */
+/**
+ * The one-time code that proves the person creating the password can read the container log. Created at container start, and kept
+ * while there is no password: anyone who reaches the port may look around then, but only the owner may lock the door.
+ */
 function und_setup_code_ensure() {
-  if (und_auth_kind() !== 'none') { @unlink(und_setup_file()); return null; }
+  if (!in_array(und_auth_kind(), ['none', 'open'], true)) { @unlink(und_setup_file()); return null; }
   $c = trim((string)@file_get_contents(und_setup_file()));
   if (!preg_match('/^[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/', $c)) {
     $abc = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; $c = '';
     for ($i = 0; $i < 12; $i++) $c .= ($i && $i % 4 === 0 ? '-' : '') . $abc[random_int(0, strlen($abc) - 1)];
     @file_put_contents(und_setup_file(), $c); @chmod(und_setup_file(), 0600);
+    if (PHP_SAPI !== 'cli') error_log('undash: setup code for setting a password: ' . $c);     // at container start firstrun.php prints it
   }
   return $c;
 }
 
+/** Checks the setup code, with the same limit on guesses as a password: ok, wrong or locked. */
+function und_setup_code_check($ip, $given) {
+  $lk = @fopen(und_tmp('login.lock'), 'c');
+  if ($lk) flock($lk, LOCK_EX);
+  $code = trim((string)@file_get_contents(und_setup_file()));
+  if (und_login_throttled($ip)) $r = 'locked';
+  elseif ($code !== '' && hash_equals($code, strtoupper(trim((string)$given)))) $r = 'ok';
+  else { und_login_failed($ip); $r = 'wrong'; }
+  if ($lk) fclose($lk);
+  return $r;
+}
+
 /*
  * Wrong passwords. 5 from one address lock it out for 15 minutes, and every lockout after that lasts twice as long, up to a day,
- * so a slow guess gets a few dozen tries a day instead of hundreds. 30 from all addresses together lock everyone out for 15 minutes:
- * that one does not grow, or a flood could keep the owner out. A session that is signed in is not affected. The counts live in
+ * so a slow guess gets a few dozen tries a day instead of hundreds. After 30 from all addresses together every check takes longer for
+ * 15 minutes. It never refuses an address that did nothing wrong, or a flood from elsewhere could keep the owner out. A session that is signed in is not affected. The counts live in
  * /tmp, and the container start clears them: only the owner can restart the container, so that is the way back in.
  */
 const UND_LOGIN_TRIES = 5;
 const UND_LOGIN_ALL = 30;
+const UND_LOGIN_SLOW = 500000;           // microseconds; checks run one at a time, so this is two guesses a second for everyone together
 const UND_LOGIN_LOCK = 900;
 const UND_LOGIN_LOCK_MAX = 86400;
 const UND_LOGIN_FORGET = 604800;         // a week without a wrong password starts over
@@ -178,8 +198,10 @@ function und_login_read($f) {
 }
 /** Seconds until this address may try again. */
 function und_login_wait($ip) {
-  return max(0, (int)und_login_read(und_login_file($ip))['until'] - time(), (int)und_login_read(und_tmp('login-all.json'))['until'] - time());
+  return max(0, (int)und_login_read(und_login_file($ip))['until'] - time());
 }
+/** Are wrong passwords pouring in from many addresses? */
+function und_login_flood() { return (int)und_login_read(und_tmp('login-all.json'))['until'] > time(); }
 function und_login_throttled($ip) { return und_login_wait($ip) > 0; }
 function und_login_msg($ip) {
   $m = (int)ceil(und_login_wait($ip) / 60);
@@ -212,6 +234,7 @@ function und_login_check($ip, $pw) {
   $lk = @fopen(und_tmp('login.lock'), 'c');
   if ($lk) flock($lk, LOCK_EX);
   if (und_login_throttled($ip)) { if ($lk) fclose($lk); return 'locked'; }
+  if (und_login_flood()) usleep(UND_LOGIN_SLOW);
   $ok = und_password_ok($pw);
   if ($ok) {
     @unlink(und_login_file($ip));

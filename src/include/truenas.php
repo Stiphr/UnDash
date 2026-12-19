@@ -49,9 +49,9 @@ function und_tn_open($timeout = 8) {
   if ($c['url'] === '' || $c['key'] === '') return ['error' => 'TrueNAS is not configured (Settings > Server connection).', 'auth' => true];
   if (strtolower((string)($u['scheme'] ?? '')) !== 'https' || empty($u['host'])) return ['error' => 'The TrueNAS address must start with https://: the API key must not travel unencrypted.', 'auth' => true];
   $port = (int)($u['port'] ?? 443);
-  $ctx = stream_context_create(['ssl' => ['verify_peer' => und_tls_verify(), 'verify_peer_name' => und_tls_verify(), 'peer_name' => $u['host']]]);
-  $s = @stream_socket_client('ssl://' . $u['host'] . ':' . $port, $en, $es, $timeout, STREAM_CLIENT_CONNECT, $ctx);
-  if (!$s) return ['error' => 'Cannot reach TrueNAS at ' . und_redact($c['url']) . ': ' . und_redact((string)$es, [$c['key']])];
+  $o = und_api_tls_open($c['url'], $timeout);
+  if (isset($o['error'])) return empty($o['cert']) ? ['error' => str_replace('Cannot reach the server at', 'Cannot reach TrueNAS at', $o['error'])] : $o + ['auth' => true];
+  $s = $o['s'];
   stream_set_timeout($s, 5);
   fwrite($s, "GET /api/current HTTP/1.1\r\nHost: " . $u['host'] . ':' . $port . "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: " . base64_encode(random_bytes(16)) . "\r\nSec-WebSocket-Version: 13\r\n\r\n");
   $line = fgets($s);
@@ -208,7 +208,7 @@ function und_tn_poll_forever() {
 /** Opens a connection for one job, runs it and closes. */
 function und_tn_session($fn) {
   $cn = und_tn_open();
-  if (isset($cn['error'])) return ['error' => $cn['error'], 'auth' => !empty($cn['auth'])];
+  if (isset($cn['error'])) return ['error' => $cn['error'], 'auth' => !empty($cn['auth']), 'cert' => !empty($cn['cert'])];
   $r = $fn($cn);
   und_tn_close($cn);
   return $r;
@@ -384,7 +384,7 @@ function und_tn_docker_action($name, $op) {
   if ($op === 'update') {
     $log = und_tmp('docker-update-' . $name . '.log');
     if (und_job($log)['state'] === 'running') { und_unlock($lock); return ['error' => 'An update of ' . $name . ' is already running.']; }
-    und_spawn([PHP_BINARY ?: 'php', '-d', 'auto_prepend_file=', UND_ROOT . '/scripts/apiop.php', 'tn-update', $name], $log);
+    und_spawn([und_php(), '-d', 'auto_prepend_file=', UND_ROOT . '/scripts/apiop.php', 'tn-update', $name], $log);
     und_unlock($lock);
     und_history_add('docker', $name, 'update', true, 'started');
     return ['ok' => true, 'job' => 'running'];

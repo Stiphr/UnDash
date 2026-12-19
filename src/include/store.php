@@ -35,7 +35,7 @@ function und_yaml_emit($v, $indent = 0) {
         $out .= $pad . '- ' . ltrim($lines[0]) . "\n";
         foreach (array_slice($lines, 1) as $l) $out .= $l . "\n";
       } else $out .= $pad . $key . "\n" . $inner;
-    } elseif (is_string($x) && strpos($x, "\n") !== false) {
+    } elseif (is_string($x) && strpos($x, "\n") !== false && strpos($x, "\r") === false) {      // the reader takes \r for a line break too
       $out .= $pad . $key . " |-\n";
       foreach (explode("\n", $x) as $l) $out .= ($l === '' ? '' : $pad . '  ' . $l) . "\n";
     } else $out .= $pad . $key . ' ' . und_yaml_emit($x) . "\n";
@@ -205,28 +205,106 @@ function und_creds_apply(array $cfg, array $old, array $creds, array &$env) {
   return $cfg;
 }
 
+/** The server an address points at, scheme included; '' when there is none. */
+function und_url_server($u) {
+  $p = parse_url((string)$u);
+  return empty($p['host']) ? '' : strtolower(($p['scheme'] ?? '') . '://' . $p['host'] . ':' . ($p['port'] ?? ''));
+}
+
+/**
+ * Every place an app uses a stored secret: [name, where it goes, credential field or '']. "Where" is the kind of place and the
+ * server it is sent to. The kind counts, because a user name, an address or a label can be shown on the page, where a key is not.
+ */
+function und_secret_uses(array $s, array $env, array $keys) {
+  $vars = array_change_key_case($env, CASE_UPPER);
+  $host = function ($u) use ($vars) { $p = parse_url(und_resolve((string)$u, $vars)); return strtolower(($p['host'] ?? '') . ':' . ($p['port'] ?? '')); };
+  $own = $host($s['url'] ?? ''); $out = [];
+  foreach (array_keys(UND_CRED_FIELDS) as $f) if ($r = und_ref_name($s[$f] ?? '')) $out[] = [$r, ($f === 'username' ? 'username' : 'key') . '@' . $own, $f];
+  $scan = function ($v, $kind) use (&$scan, &$out, $host, $own, $keys) {
+    if (is_array($v) || is_object($v)) { foreach ((array)$v as $k => $x) { $scan((string)$k, $kind); $scan($x, $kind); } return; }
+    if (!is_string($v) || strpos($v, '{{') === false) return;
+    // an option can hold addresses of its own (feeds, links): the secret goes there, not to the app
+    foreach (preg_split('/[\s|]+(?![^{]*\}\})/', $v) as $part) {
+      if (!preg_match_all('/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/', $part, $m)) continue;
+      $to = preg_match('#https?://.*#is', $part, $u) ? $host($u[0]) : $own;
+      foreach ($m[1] as $n) { $n = strtoupper($n); if (und_var_is_secret($n) || isset($keys[$n])) $out[] = [$n, $kind . '@' . $to, '']; }
+    }
+  };
+  $scan((string)($s['url'] ?? ''), 'url');
+  foreach ((array)($s['options'] ?? []) as $k => $v) $scan($v, $k === 'headers' ? 'key' : 'option ' . $k);
+  return $out;
+}
+/** Names used as a key or password, whatever they are called. */
+function und_key_names(array $cfg) {
+  $out = [];
+  foreach ($cfg['groups'] ?? [] as $g) foreach ($g['services'] as $s) foreach (['key', 'password'] as $f) if ($r = und_ref_name($s[$f] ?? '')) $out[$r] = 1;
+  return $out;
+}
+/** Where each stored secret goes now: [name => [where => 1]]. */
+function und_secret_places(array $cfg, array $env, array $keys) {
+  $seen = [];
+  foreach ($cfg['groups'] ?? [] as $g) foreach ($g['services'] as $s) foreach (und_secret_uses($s, $env, $keys) as $u) $seen[$u[0]][$u[1]] = 1;
+  return $seen;
+}
+
 /**
  * A saved key goes only to the address it was saved for. Without this, anyone who can edit an app (or use a dashboard with no
  * password) could point it at their own server, press Test and read the key there. Returns the name of the first app that
  * would send a credential somewhere new; typing the value again is fine, and so is a brand new value.
+ * $env holds the values after the change and $oldEnv before it: an address can move because a shared value in it changed.
+ * $shared: the shared values as sent, [['name', 'value'], ...].
  */
-function und_creds_moved(array $cfg, array $old, array $creds, array $env) {
-  $host = function ($u) use ($env) { $p = parse_url(und_resolve((string)$u, array_change_key_case($env, CASE_UPPER))); return strtolower(($p['host'] ?? '') . ':' . ($p['port'] ?? '')); };
-  $refs = function ($s) {
-    $out = [];
-    foreach (array_keys(UND_CRED_FIELDS) as $f) if ($r = und_ref_name($s[$f] ?? '')) $out[$r] = $f;
-    $opt = (array)($s['options'] ?? []);        // an empty options set is an object once normalized
-    foreach ((array)($opt['headers'] ?? []) as $v) if (is_string($v) && $r = und_ref_name($v)) $out[$r] = '';
-    return $out;
-  };
-  $seen = [];
-  foreach ($old['groups'] ?? [] as $g) foreach ($g['services'] as $s) foreach ($refs($s) as $r => $f) $seen[$r][$host($s['url'] ?? '')] = 1;
-  foreach ($cfg['groups'] ?? [] as $g) foreach ($g['services'] as $s) foreach ($refs($s) as $r => $f) {
-    if (!isset($seen[$r]) || isset($seen[$r][$host($s['url'] ?? '')])) continue;
-    $in = $f !== '' ? ($creds[$s['id']][$f] ?? UND_KEEP) : UND_KEEP;
-    if ($in === UND_KEEP || und_ref_name($in)) return (string)$s['name'];
+function und_creds_moved(array $cfg, array $old, array $creds, array $env, ?array $oldEnv = null, array $shared = []) {
+  $oldEnv = $oldEnv ?? $env;
+  $typed = [];
+  foreach ($cfg['groups'] ?? [] as $g) foreach ($g['services'] as $s) foreach (array_keys(UND_CRED_FIELDS) as $f) {
+    $in = $creds[$s['id']][$f] ?? UND_KEEP;
+    if ($in !== UND_KEEP && (string)$in !== '' && !und_ref_name($in) && ($r = und_ref_name($s[$f] ?? ''))) $typed[$r] = 1;
+  }
+  foreach ($shared as $v) if (is_array($v) && (string)($v['value'] ?? '') !== UND_KEEP) $typed[strtoupper(trim((string)($v['name'] ?? '')))] = 1;
+  $keys = und_key_names($old) + und_key_names($cfg);
+  $seen = und_secret_places($old, $oldEnv, $keys);
+  foreach ($cfg['groups'] ?? [] as $g) foreach ($g['services'] as $s) foreach (und_secret_uses($s, $env, $keys) as $u) {
+    list($r, $where) = $u;
+    if (isset($typed[$r]) || isset($seen[$r][$where]) || in_array($r, UND_ENV_RESERVED, true) || (!isset($seen[$r]) && (string)($oldEnv[$r] ?? '') === '')) continue;
+    return (string)$s['name'];
   }
   return null;
+}
+function und_moved_msg($app) { return 'Type the key or password for ' . $app . ' again: a saved one is only sent to the address it was saved for. If it uses a shared value, type that value again under Shared values.'; }
+
+/** Settings as sent by the page, with their credentials: ['cfg', 'env'], or ['error']. Nothing is written. $shared is null when none were sent. */
+function und_creds_incoming(array $cfg, array $old, array $creds, $shared) {
+  $was = und_env(); $env = $was;
+  $cfg = und_creds_apply(und_normalize($cfg), $old, $creds, $env);
+  if ($shared !== null) $env = und_shared_apply($env, $old, $cfg, $shared);
+  if ($moved = und_creds_moved($cfg, $old, $creds, $env, $was, $shared ?? [])) return ['error' => und_moved_msg($moved)];
+  return ['cfg' => $cfg, 'env' => $env];
+}
+
+/**
+ * For an imported layout: an app that would send a stored secret somewhere new gets a name of its own for it instead, so the
+ * stored value stays where it is and Settings asks for the new one. $stored: the values that are already here. $env: the values
+ * after the import. Returns the layout; $renamed lists [new name => old name].
+ */
+function und_creds_bind(array $cfg, array $old, array $stored, array $env, array $oldEnv, &$renamed) {
+  $renamed = []; $mine = [];
+  $keys = und_key_names($old) + und_key_names($cfg);
+  $seen = und_secret_places($old, $oldEnv, $keys);
+  $taken = array_change_key_case($env, CASE_UPPER) + $oldEnv + und_cfg_refs($cfg);
+  foreach ($cfg['groups'] as &$g) foreach ($g['services'] as &$s) {
+    foreach (und_secret_uses($s, $env, $keys) as $u) {
+      list($r, $where) = $u;
+      if ((string)($stored[$r] ?? '') === '' || isset($seen[$r][$where]) || in_array($r, UND_ENV_RESERVED, true)) continue;
+      if (!isset($mine[$r . ' ' . $where])) {
+        for ($n = 2; isset($taken[$r . '_' . $n]); $n++);
+        $new = $r . '_' . $n; $taken[$new] = 1; $renamed[$new] = $r; $mine[$r . ' ' . $where] = $new;
+      }
+      $s = json_decode(preg_replace('/\{\{\s*' . $r . '\s*\}\}/i', '{{' . $mine[$r . ' ' . $where] . '}}', json_encode($s, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE)), true);
+    }
+  }
+  unset($g, $s);
+  return und_normalize($cfg);
 }
 
 /* ---------- conversion from the old files ---------- */
@@ -277,7 +355,7 @@ function und_store_migrate() {
  * the apps directly; credentials move to per-app names (RADARR_API_KEY); whatever is still referenced keeps its value
  * under its name without a HOMEPAGE_VAR_ prefix. Unused variables are dropped.
  */
-function und_store_convert(array $cfg, array $vars, array $svc) {
+function und_store_convert(array $cfg, array $vars, array $svc, $keepRefs = false) {
   $vars = array_change_key_case(array_map('strval', $vars), CASE_UPPER);
   $env = [];
   $inline = function ($s) use ($vars) {
@@ -290,6 +368,7 @@ function und_store_convert(array $cfg, array $vars, array $svc) {
     $s['url'] = $inline($s['url']); $s['href'] = $inline($s['href']);
     foreach (array_keys(UND_CRED_FIELDS) as $f) {
       $val = (string)($svc[$s['id']][$f] ?? '');
+      if ($keepRefs && ($r = und_ref_name($val)) && !isset($vars[$r])) { $s[$f] = '{{' . $r . '}}'; continue; }      // its value is already here, or asked for later
       if ($r = und_ref_name($val)) $val = $vars[$r] ?? '';
       $s[$f] = '';
       if ($val === '') continue;

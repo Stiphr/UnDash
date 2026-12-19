@@ -1,3 +1,13 @@
+###1.0.1
+- Security fixes. Updating is recommended for everyone, and above all if you use the guest link or run without a password
+- A guest link can no longer be used to reach anything but the guest page, and an app you hide is hidden from guests at once
+- Setting the first password always needs the setup code from the container log, also after choosing to go without one, so nobody else can lock you out of your dashboard. While there is no password, the code is printed in the log at every start
+- Wrong passwords from many addresses slow sign-in down, but no longer lock out an address that did nothing wrong
+- The web server in the image is now nginx with PHP-FPM. A request that claims to be huge is refused instead of ending a server process, slow visitors no longer hold it up, and if the web server stops, the container does too, so Docker restarts it
+- Your server's certificate: over https, the Unraid or TrueNAS API key goes only to a server with a publicly trusted certificate, or the one UnDash saw on its first connection. If you replace it, press Test connection in Settings > Server connection and trust the new one
+- Saved keys stay where they were saved for in more cases: when a key is written inside an address, a header or an option, when a shared address changes, and for ntfy and Gotify tokens. qBittorrent and Nginx Proxy Manager logins are dropped when the address or login changes
+- Importing a config.yaml, .env or Homepage file cannot send your saved keys to an address in that file. Apps at a new address are listed under Shared values with an empty key to fill in
+- Custom CSS with Windows line breaks can no longer change other settings
 ###1.0.0
 - Polish: icon buttons in the top bar and on cards show a focus ring when you move with the keyboard, alerts and messages use a tinted border instead of a thick stripe, selected text and the text cursor use your accent colour, and the Memory tile reads "34.5 / 62.5 GiB free" so it fits on a phone
 - Requests: a title Seerr cannot look up (it answers HTTP 500 for one TMDB no longer has) no longer empties the whole list. It shows as Unknown movie with its TMDB number

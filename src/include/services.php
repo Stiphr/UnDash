@@ -14,7 +14,7 @@
 
 const UND_HTTP_MAX = 67108864;       // an answer larger than this is refused: 64 MB of JSON already takes most of a request's memory
 
-/** Certificates of the apps UnDash reads are not checked by default: on a LAN they are mostly self-signed. UNDASH_TLS_VERIFY=1
+/** Certificates of the apps UnDash reads are not checked by default: on a LAN they are mostly self-signed (the server itself is: see und_api_trust). UNDASH_TLS_VERIFY=1
  *  turns the check on for every https:// address (apps behind a reverse proxy with real certificates). */
 function und_tls_verify() { static $v = null; if ($v === null) $v = in_array(strtolower((string)getenv('UNDASH_TLS_VERIFY')), ['1', 'true', 'yes', 'on'], true); return $v; }
 
@@ -45,7 +45,7 @@ function und_http($method, $url, array $o = []) {
     if ($next === '') return $r;
     if ($hop >= 3) return ['err' => 'Too many redirects.'] + $r;
     if (!und_http_same($url, $next)) {            // a key must never follow a redirect to another server
-      unset($o['basic'], $o['cookie']);
+      unset($o['basic'], $o['cookie'], $o['pin']);
       foreach (array_keys($o['headers'] ?? []) as $k) if (preg_match('/auth|key|token|cookie|session|sid/i', $k)) unset($o['headers'][$k]);
     }
     if ($r['code'] === 303 || (in_array($r['code'], [301, 302], true) && $method === 'POST')) { $method = 'GET'; unset($o['body']); }
@@ -67,6 +67,7 @@ function und_http_once($method, $url, array $o) {
     CURLOPT_USERAGENT => 'UnDash/' . UND_VERSION, CURLOPT_ENCODING => '',
     CURLOPT_HEADERFUNCTION => function ($c, $h) use (&$resp) { $p = explode(':', $h, 2); if (count($p) === 2) $resp[strtolower(trim($p[0]))][] = trim($p[1]); return strlen($h); },
   ]);
+  if (isset($o['pin'])) curl_setopt($ch, CURLOPT_PINNEDPUBLICKEY, $o['pin']);      // checked before the request, and the key in it, is sent
   if ($method === 'HEAD') curl_setopt($ch, CURLOPT_NOBODY, true);     // or curl waits for a body that never comes
   if (isset($o['body'])) curl_setopt($ch, CURLOPT_POSTFIELDS, $o['body']);
   $max = (int)($o['max'] ?? UND_HTTP_MAX); curl_setopt($ch, CURLOPT_NOPROGRESS, false); curl_setopt($ch, CURLOPT_XFERINFOFUNCTION, function ($c, $total, $now) use ($max) { return $now > $max ? 1 : 0; });
@@ -75,9 +76,10 @@ function und_http_once($method, $url, array $o) {
   $body = curl_exec($ch);
   $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
   $err = $body === false ? (curl_errno($ch) === CURLE_ABORTED_BY_CALLBACK ? 'The answer was too large to read.' : curl_error($ch)) : '';
+  $cert = $body === false && in_array(curl_errno($ch), [51, 60, 90], true);      // the certificate or its key is not the expected one
   if (PHP_VERSION_ID < 80000) curl_close($ch);      // a no-op since PHP 8.0, deprecated in 8.5
   $body = $body === false ? '' : $body;
-  return ['code' => $code, 'body' => $body, 'json' => json_decode($body, true), 'err' => $err, 'headers' => $resp];
+  return ['code' => $code, 'body' => $body, 'json' => json_decode($body, true), 'err' => $err, 'headers' => $resp, 'cert' => $cert];
 }
 
 /** GET returning decoded JSON, or throws with a readable message. */
@@ -206,7 +208,7 @@ function und_w_prowlarr($s) {
     $mark = und_tmp('refresh-' . $s['id'] . '.mark');
     if (microtime(true) - (float)$old['t'] >= UND_PROWLARR_TTL && time() - (int)@filemtime($mark) > 120) {
       @touch($mark);
-      und_spawn([PHP_BINARY ?: 'php', '-d', 'auto_prepend_file=', UND_ROOT . '/scripts/refresh.php', $s['id']], und_tmp('refresh-' . $s['id'] . '.log'));
+      und_spawn([und_php(), '-d', 'auto_prepend_file=', UND_ROOT . '/scripts/refresh.php', $s['id']], und_tmp('refresh-' . $s['id'] . '.log'));
     }
   } else {
     $st = und_api_cached($name, empty($GLOBALS['UND_FRESH']) ? UND_PROWLARR_TTL : 0, function () use ($s) { return und_get(und_u($s['url'], '/api/v1/indexerstats'), und_arr_h($s) + ['timeout' => 30]); });
@@ -239,10 +241,17 @@ function und_w_wizarr($s) {
   return ['blocks' => [und_b('users', 'Users', (int)($j['users'] ?? 0)), und_b('invites', 'Invites', (int)($j['invites'] ?? 0)), und_b('pending', 'Pending', (int)($j['pending'] ?? 0)), und_b('expired', 'Expired', (int)($j['expired'] ?? 0))]];
 }
 
+/** The file an app's login is kept in. It belongs to one address and one login: change either and the app has to sign in again, so a session never reaches another server. */
+function und_login_cache(array $s, $kind, $ext) {
+  $f = und_tmp($kind . '-' . $s['id'] . '-' . substr(hash('sha256', json_encode([und_url_server($s['url']), (string)$s['username'], (string)$s['password']], JSON_INVALID_UTF8_SUBSTITUTE)), 0, 24) . $ext);
+  if (!is_file($f)) foreach (glob(und_tmp($kind . '-' . $s['id'] . '*' . $ext)) ?: [] as $x) @unlink($x);
+  return $f;
+}
+
 /* ---------- downloaders ---------- */
 
 function und_w_qbittorrent($s) {
-  $cf = und_tmp('qbit-' . $s['id'] . '.sid');
+  $cf = und_login_cache($s, 'qbit', '.sid');
   $login = function () use ($s, $cf) {
     $r = und_http('POST', und_u($s['url'], '/api/v2/auth/login'), ['body' => http_build_query(['username' => $s['username'], 'password' => $s['password']]),
       'headers' => ['Referer' => rtrim($s['url'], '/'), 'Content-Type' => 'application/x-www-form-urlencoded']]);
@@ -357,7 +366,7 @@ function und_w_pihole($s) {
 }
 
 function und_w_npm($s) {
-  $tf = und_tmp('npm-' . $s['id'] . '.json');
+  $tf = und_login_cache($s, 'npm', '.json');
   $tok = und_read_json($tf, []);
   if (empty($tok['token']) || strtotime((string)($tok['expires'] ?? '')) < time() + 60) {
     $j = und_get(und_u($s['url'], '/api/tokens'), ['method' => 'POST', 'body' => json_encode(['identity' => $s['username'], 'secret' => $s['password']]), 'headers' => ['Content-Type' => 'application/json']]);

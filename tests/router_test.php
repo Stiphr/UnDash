@@ -138,6 +138,11 @@ $boot = req('GET', '/guest/boot.js', [$G]);
 $gcsrf = preg_match('/UND_CSRF="([a-f0-9]+)"/', $boot['body'], $m) ? $m[1] : '';
 t('the guest page knows it is one', strpos($boot['body'], 'UND_GUEST=true') !== false && strpos($boot['body'], '"/guest/api"') !== false && $gcsrf !== '');
 t('and gets the page script', req('GET', '/guest/app.js', [$G])['code'] === 200);
+// the guest's session id under the owner's cookie name
+$asOwner = 'Cookie: ' . str_replace('undash_gid', 'undash_sid', $gcook);
+t('a guest session is not an owner session', req('GET', '/csrf', [$asOwner])['code'] === 401 && req('GET', '/assets/boot.js', [$asOwner])['code'] === 401
+  && req('POST', '/api', [$asOwner, "X-CSRF-Token: $gcsrf", 'Content-Type: application/x-www-form-urlencoded'], 'action=export&kind=env')['code'] === 401);
+t('and trying does not end it', req('GET', '/guest/csrf', [$G])['code'] === 200);
 $gapi = function ($action, $extra = '') use ($G, $gcsrf) { return req('POST', '/guest/api', [$G, "X-CSRF-Token: $gcsrf", 'Content-Type: application/x-www-form-urlencoded'], "action=$action$extra"); };
 $b = json_decode($gapi('boot')['body'], true);
 t('a guest gets a dashboard', ($b['guest'] ?? false) === true && isset($b['layout']['dashboard']));

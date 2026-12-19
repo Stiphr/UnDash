@@ -4,6 +4,11 @@
 name: Docker image
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the image (off = only build and test it)
+        type: boolean
+        default: true
   push:
     tags: ['v*']
 permissions:
@@ -26,13 +31,22 @@ jobs:
       - id: v
         run: |
           if [ "$GITHUB_REF_NAME" = beta ]; then
-            echo "version=1.0.0rc" >> "$GITHUB_OUTPUT"
+            echo "version=1.0.1rc" >> "$GITHUB_OUTPUT"
             echo "tag=beta" >> "$GITHUB_OUTPUT"
           else
             echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
             echo "tag=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
           fi
+      # the image is started and tried before anything is published
       - uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          build-args: VERSION=${{ steps.v.outputs.version }}
+          tags: undash:test
+      - run: sh tests/image_test.sh undash:test
+      - uses: docker/build-push-action@v6
+        if: github.event_name == 'push' || inputs.publish
         with:
           context: .
           push: true
